@@ -41,7 +41,12 @@ public interface IWorkspaceContext
     SvgImportResult ConfigureSvgLayers(List<LaserLayer> updatedLayers);
     void ApplyCutAround(CutAroundConfig config);
     void DisableCutAround();
-    void PositionOrTransformJob(double? moveToX, double? moveToY, bool centerOnBed, bool resetToOrigin, double? translateDx, double? translateDy, double? rotateDeg, double? scaleFactor);
+    void PositionOrTransformJob(
+        double? moveToX, double? moveToY,
+        bool centerOnBed, bool resetToOrigin,
+        double? translateDx, double? translateDy,
+        double? rotateDeg, double? scaleFactor,
+        double? targetWidthMm = null, double? targetHeightMm = null);
     void LoadGeneratedGCode(string gcode, string jobName);
     void LoadGeneratedCommands(IEnumerable<GCodeCommand> commands, string jobName);
     void ClearWorkspace();

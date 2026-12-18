@@ -52,11 +52,12 @@ public static class ApiRoutes
                 bedWidthMm = ws.Settings.Machine.BedWidthMm,
                 bedHeightMm = ws.Settings.Machine.BedHeightMm,
                 cutAroundPolygon = ws.Document.CutAroundPolygon.Select(p => new { x = p.X, y = p.Y }),
+                cutAroundPolygons = ws.Document.CutAroundPolygons.Select(poly => poly.Select(p => new { x = p.X, y = p.Y })),
                 segments = renderSegs
             });
         });
 
-        app.MapPost("/api/workspace/upload", async (HttpRequest req, WorkspaceStateService ws) =>
+        app.MapPost("/api/workspace/upload", async (HttpRequest req, WorkspaceStateService ws, LaserAiAgent agent) =>
         {
             if (!req.HasFormContentType) return Results.BadRequest(new { error = "Envie multipart/form-data com arquivo." });
             var form = await req.ReadFormAsync();
@@ -85,6 +86,7 @@ public static class ApiRoutes
                 ws.LoadActiveImage(bytes, file.FileName, autoBuildInitialEngraving: true);
             }
 
+            agent.NotifyNewFileLoaded(file.FileName);
             return Results.Ok(new { ok = true, fileName = file.FileName, snapshot = ws.GetSnapshotInfo() });
         });
 
@@ -105,13 +107,14 @@ public static class ApiRoutes
         {
             if (ws.Machine.IsFraming)
                 await ws.Machine.CancelFramingAsync();
-            ws.PositionOrTransformJob(dto.MoveToX, dto.MoveToY, dto.CenterOnBed, dto.ResetToOrigin, dto.TranslateDx, dto.TranslateDy, dto.RotateDeg, dto.ScaleFactor);
+            ws.PositionOrTransformJob(dto.MoveToX, dto.MoveToY, dto.CenterOnBed, dto.ResetToOrigin, dto.TranslateDx, dto.TranslateDy, dto.RotateDeg, dto.ScaleFactor, dto.TargetWidthMm, dto.TargetHeightMm);
             return Results.Ok(new { ok = true, snapshot = ws.GetSnapshotInfo() });
         });
 
-        app.MapPost("/api/workspace/clear", (WorkspaceStateService ws) =>
+        app.MapPost("/api/workspace/clear", (WorkspaceStateService ws, LaserAiAgent agent) =>
         {
             ws.ClearWorkspace();
+            agent.NotifyNewFileLoaded(null);
             return Results.Ok(new { ok = true });
         });
 
@@ -448,7 +451,8 @@ public static class ApiRoutes
                     type = ev.Type.ToString(),
                     text = ev.Text,
                     toolName = ev.ToolName,
-                    pendingAction = ev.PendingAction
+                    pendingAction = ev.PendingAction,
+                    usage = ev.Usage
                 }, JsonOpts);
                 await ctx.Response.WriteAsync($"data: {payload}\n\n", ctx.RequestAborted);
                 await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
@@ -467,10 +471,24 @@ public static class ApiRoutes
             return Results.Ok(new { ok = true });
         });
 
+        app.MapGet("/api/ai/usage", (LaserAiAgent agent) => Results.Ok(agent.GetUsageStats()));
+
+        app.MapPost("/api/ai/orchestration", (AiOrchestrationDto dto, AppSettings settings, LaserAiAgent agent) =>
+        {
+            if (dto.ThinkingLevel.HasValue) settings.Gemini.ThinkingLevel = dto.ThinkingLevel.Value;
+            if (dto.EnableDualModelOrchestration.HasValue) settings.Gemini.EnableDualModelOrchestration = dto.EnableDualModelOrchestration.Value;
+            if (dto.PlannerModelId != null) settings.Gemini.PlannerModelId = dto.PlannerModelId;
+            if (dto.ExecutorModelId != null) settings.Gemini.ExecutorModelId = dto.ExecutorModelId;
+            if (dto.PlannerThinkingLevel.HasValue) settings.Gemini.PlannerThinkingLevel = dto.PlannerThinkingLevel.Value;
+            if (dto.ExecutorThinkingLevel.HasValue) settings.Gemini.ExecutorThinkingLevel = dto.ExecutorThinkingLevel.Value;
+            settings.Save();
+            return Results.Ok(new { ok = true, usage = agent.GetUsageStats() });
+        });
+
         app.MapPost("/api/ai/reset", (LaserAiAgent agent) =>
         {
             agent.ResetConversation();
-            return Results.Ok(new { ok = true });
+            return Results.Ok(new { ok = true, usage = agent.GetUsageStats() });
         });
 
         app.MapGet("/api/ai/models", async (IGeminiClient gemini, AppSettings settings, CancellationToken ct) =>
@@ -504,6 +522,12 @@ public static class ApiRoutes
                 hasApiKey = !string.IsNullOrWhiteSpace(settings.Gemini.GetApiKey()),
                 modelId = settings.Gemini.ModelId,
                 temperature = settings.Gemini.Temperature,
+                thinkingLevel = (int)settings.Gemini.ThinkingLevel,
+                enableDualModelOrchestration = settings.Gemini.EnableDualModelOrchestration,
+                plannerModelId = settings.Gemini.PlannerModelId,
+                executorModelId = settings.Gemini.ExecutorModelId,
+                plannerThinkingLevel = (int)settings.Gemini.PlannerThinkingLevel,
+                executorThinkingLevel = (int)settings.Gemini.ExecutorThinkingLevel,
                 allowImageVision = settings.Gemini.AllowImageVision,
                 allowCameraVision = settings.Gemini.AllowCameraVision,
                 voiceAutoSpeakReplies = settings.Gemini.VoiceAutoSpeakReplies
@@ -517,6 +541,12 @@ public static class ApiRoutes
             if (!string.IsNullOrWhiteSpace(dto.GeminiApiKey)) settings.Gemini.SetApiKey(dto.GeminiApiKey);
             if (!string.IsNullOrWhiteSpace(dto.GeminiModelId)) settings.Gemini.ModelId = dto.GeminiModelId;
             if (dto.Temperature.HasValue) settings.Gemini.Temperature = dto.Temperature.Value;
+            if (dto.ThinkingLevel.HasValue) settings.Gemini.ThinkingLevel = dto.ThinkingLevel.Value;
+            if (dto.EnableDualModelOrchestration.HasValue) settings.Gemini.EnableDualModelOrchestration = dto.EnableDualModelOrchestration.Value;
+            if (dto.PlannerModelId != null) settings.Gemini.PlannerModelId = dto.PlannerModelId;
+            if (dto.ExecutorModelId != null) settings.Gemini.ExecutorModelId = dto.ExecutorModelId;
+            if (dto.PlannerThinkingLevel.HasValue) settings.Gemini.PlannerThinkingLevel = dto.PlannerThinkingLevel.Value;
+            if (dto.ExecutorThinkingLevel.HasValue) settings.Gemini.ExecutorThinkingLevel = dto.ExecutorThinkingLevel.Value;
             if (dto.AllowImageVision.HasValue) settings.Gemini.AllowImageVision = dto.AllowImageVision.Value;
             if (dto.AllowCameraVision.HasValue) settings.Gemini.AllowCameraVision = dto.AllowCameraVision.Value;
             if (dto.VoiceAutoSpeakReplies.HasValue) settings.Gemini.VoiceAutoSpeakReplies = dto.VoiceAutoSpeakReplies.Value;
@@ -528,7 +558,7 @@ public static class ApiRoutes
         });
     }
 
-    public sealed record TransformRequestDto(double? MoveToX, double? MoveToY, bool CenterOnBed, bool ResetToOrigin, double? TranslateDx, double? TranslateDy, double? RotateDeg, double? ScaleFactor);
+    public sealed record TransformRequestDto(double? MoveToX, double? MoveToY, bool CenterOnBed, bool ResetToOrigin, double? TranslateDx, double? TranslateDy, double? RotateDeg, double? ScaleFactor, double? TargetWidthMm = null, double? TargetHeightMm = null);
     public sealed record CuttingTestDto(int MinSpeed, int MaxSpeed, int Steps, int PowerPct, int Passes);
     public sealed record ConnectRequestDto(string? Mode, string? PortOrHost, int Port, int BaudRate, string? Firmware);
     public sealed record JogDto(double Dx, double Dy, double Dz, int Feed);
@@ -541,7 +571,27 @@ public static class ApiRoutes
     public sealed record AiChatDto(string? Message, bool IncludeCamera);
     public sealed record TestApiKeyDto(string? ApiKey, string? ModelId);
     public sealed record ListModelsDto(string? ApiKey);
-    public sealed record SettingsUpdateDto(MachineProfile? Machine, string? GeminiApiKey, string? GeminiModelId, double? Temperature, bool? AllowImageVision, bool? AllowCameraVision, bool? VoiceAutoSpeakReplies);
+    public sealed record AiOrchestrationDto(
+        AiThinkingLevel? ThinkingLevel = null,
+        bool? EnableDualModelOrchestration = null,
+        string? PlannerModelId = null,
+        string? ExecutorModelId = null,
+        AiThinkingLevel? PlannerThinkingLevel = null,
+        AiThinkingLevel? ExecutorThinkingLevel = null);
+    public sealed record SettingsUpdateDto(
+        MachineProfile? Machine,
+        string? GeminiApiKey,
+        string? GeminiModelId,
+        double? Temperature,
+        bool? AllowImageVision,
+        bool? AllowCameraVision,
+        bool? VoiceAutoSpeakReplies,
+        AiThinkingLevel? ThinkingLevel = null,
+        bool? EnableDualModelOrchestration = null,
+        string? PlannerModelId = null,
+        string? ExecutorModelId = null,
+        AiThinkingLevel? PlannerThinkingLevel = null,
+        AiThinkingLevel? ExecutorThinkingLevel = null);
 
     private static async Task<IResult> ListModelsForKeyAsync(string? overrideKey, IGeminiClient gemini, AppSettings settings, CancellationToken ct)
     {

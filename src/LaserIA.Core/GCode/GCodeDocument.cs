@@ -23,6 +23,8 @@ public sealed class CutAroundConfig
     public string LaserMode { get; set; } = "M3";
     public double ZStepMm { get; set; } = 0.0;
     public bool AirAssist { get; set; } = true;
+    public bool SeparateParts { get; set; } = true;
+    public double PartMergeGapMm { get; set; } = 0.0;
 
     public CutAroundConfig Clone() => new()
     {
@@ -35,7 +37,9 @@ public sealed class CutAroundConfig
         Passes = Passes,
         LaserMode = LaserMode,
         ZStepMm = ZStepMm,
-        AirAssist = AirAssist
+        AirAssist = AirAssist,
+        SeparateParts = SeparateParts,
+        PartMergeGapMm = PartMergeGapMm
     };
 
     public void ValidateAndClamp()
@@ -50,6 +54,8 @@ public sealed class CutAroundConfig
         LaserMode = string.Equals(LaserMode?.Trim(), "M4", StringComparison.OrdinalIgnoreCase) ? "M4" : "M3";
         if (double.IsNaN(ZStepMm) || double.IsInfinity(ZStepMm)) ZStepMm = 0;
         ZStepMm = Math.Clamp(ZStepMm, 0, 20);
+        if (double.IsNaN(PartMergeGapMm) || double.IsInfinity(PartMergeGapMm)) PartMergeGapMm = 0;
+        PartMergeGapMm = Math.Clamp(PartMergeGapMm, 0, 20);
     }
 }
 
@@ -63,7 +69,8 @@ public sealed class GCodeDocument
     public string JobName { get; set; } = "Sem trabalho";
     public CutAroundConfig CutAroundConfig { get; private set; } = new();
     public bool HasCutAround => CutAroundConfig.Enabled && _cutAroundCommands.Count > 0;
-    public IReadOnlyList<(double X, double Y)> CutAroundPolygon { get; private set; } = Array.Empty<(double, double)>();
+    public IReadOnlyList<IReadOnlyList<(double X, double Y)>> CutAroundPolygons { get; private set; } = Array.Empty<IReadOnlyList<(double, double)>>();
+    public IReadOnlyList<(double X, double Y)> CutAroundPolygon => CutAroundPolygons.Count > 0 ? CutAroundPolygons[0] : Array.Empty<(double, double)>();
 
     public IReadOnlyList<GCodeCommand> BaseCommands => _baseCommands;
     public IReadOnlyList<GCodeCommand> CutAroundCommands => _cutAroundCommands;
@@ -86,7 +93,7 @@ public sealed class GCodeDocument
         _baseCommands.Clear();
         _cutAroundCommands.Clear();
         CutAroundConfig.Enabled = false;
-        CutAroundPolygon = Array.Empty<(double, double)>();
+        CutAroundPolygons = Array.Empty<IReadOnlyList<(double, double)>>();
         JobName = string.IsNullOrWhiteSpace(jobName) ? "Trabalho" : jobName.Trim();
         MaxPwmReference = Math.Max(1, maxPwm);
 
@@ -110,6 +117,13 @@ public sealed class GCodeDocument
         CutAroundConfig config,
         IEnumerable<GCodeCommand> cutCommands,
         IReadOnlyList<(double X, double Y)> polygon,
+        int maxPwm = 1000) =>
+        SetCutAround(config, cutCommands, polygon.Count > 0 ? new[] { polygon } : Array.Empty<IReadOnlyList<(double, double)>>(), maxPwm);
+
+    public void SetCutAround(
+        CutAroundConfig config,
+        IEnumerable<GCodeCommand> cutCommands,
+        IReadOnlyList<IReadOnlyList<(double X, double Y)>> polygons,
         int maxPwm = 1000)
     {
         config.ValidateAndClamp();
@@ -123,7 +137,7 @@ public sealed class GCodeDocument
             cmd.ColorHex = "#F97316";
             _cutAroundCommands.Add(cmd);
         }
-        CutAroundPolygon = polygon;
+        CutAroundPolygons = polygons;
         RebuildCombinedAndAnalyze(maxPwm);
     }
 
@@ -131,7 +145,7 @@ public sealed class GCodeDocument
     {
         CutAroundConfig.Enabled = false;
         _cutAroundCommands.Clear();
-        CutAroundPolygon = Array.Empty<(double, double)>();
+        CutAroundPolygons = Array.Empty<IReadOnlyList<(double, double)>>();
         RebuildCombinedAndAnalyze(maxPwm);
     }
 
@@ -142,7 +156,7 @@ public sealed class GCodeDocument
         _combinedCommands.Clear();
         _segments.Clear();
         CutAroundConfig = new CutAroundConfig();
-        CutAroundPolygon = Array.Empty<(double, double)>();
+        CutAroundPolygons = Array.Empty<IReadOnlyList<(double, double)>>();
         EngravingBounds = BoundingBox.Empty;
         DrawingBounds = BoundingBox.Empty;
         TotalBounds = BoundingBox.Empty;
@@ -168,8 +182,10 @@ public sealed class GCodeDocument
         if (Math.Abs(dx) < 1e-6 && Math.Abs(dy) < 1e-6) return;
         TransformList(_baseCommands, x => x + dx, y => y + dy);
         TransformList(_cutAroundCommands, x => x + dx, y => y + dy);
-        if (CutAroundPolygon.Count > 0)
-            CutAroundPolygon = CutAroundPolygon.Select(p => (p.X + dx, p.Y + dy)).ToArray();
+        if (CutAroundPolygons.Count > 0)
+            CutAroundPolygons = CutAroundPolygons
+                .Select(poly => (IReadOnlyList<(double X, double Y)>)poly.Select(p => (p.X + dx, p.Y + dy)).ToArray())
+                .ToArray();
 
         RebuildCombinedAndAnalyze(maxPwm);
     }
@@ -206,14 +222,16 @@ public sealed class GCodeDocument
 
         RotateList(_baseCommands, cx, cy, cos, sin);
         RotateList(_cutAroundCommands, cx, cy, cos, sin);
-        if (CutAroundPolygon.Count > 0)
+        if (CutAroundPolygons.Count > 0)
         {
-            CutAroundPolygon = CutAroundPolygon.Select(p =>
-            {
-                var px = p.X - cx;
-                var py = p.Y - cy;
-                return (cx + px * cos - py * sin, cy + px * sin + py * cos);
-            }).ToArray();
+            CutAroundPolygons = CutAroundPolygons
+                .Select(poly => (IReadOnlyList<(double X, double Y)>)poly.Select(p =>
+                {
+                    var px = p.X - cx;
+                    var py = p.Y - cy;
+                    return (cx + px * cos - py * sin, cy + px * sin + py * cos);
+                }).ToArray())
+                .ToArray();
         }
 
         RebuildCombinedAndAnalyze(maxPwm);
@@ -229,10 +247,36 @@ public sealed class GCodeDocument
         var oy = b.MinY;
         TransformList(_baseCommands, x => ox + (x - ox) * scaleFactor, y => oy + (y - oy) * scaleFactor);
         TransformList(_cutAroundCommands, x => ox + (x - ox) * scaleFactor, y => oy + (y - oy) * scaleFactor);
-        if (CutAroundPolygon.Count > 0)
-            CutAroundPolygon = CutAroundPolygon.Select(p => (ox + (p.X - ox) * scaleFactor, oy + (p.Y - oy) * scaleFactor)).ToArray();
+        if (CutAroundPolygons.Count > 0)
+            CutAroundPolygons = CutAroundPolygons
+                .Select(poly => (IReadOnlyList<(double X, double Y)>)poly.Select(p => (ox + (p.X - ox) * scaleFactor, oy + (p.Y - oy) * scaleFactor)).ToArray())
+                .ToArray();
 
         RebuildCombinedAndAnalyze(maxPwm);
+    }
+
+    public void ResizeToDimensions(double? targetWidthMm, double? targetHeightMm, int maxPwm = 1000)
+    {
+        var b = DrawingBounds.IsValid ? DrawingBounds : TotalBounds;
+        if (!b.IsValid) return;
+
+        double? scaleW = targetWidthMm.HasValue && targetWidthMm.Value > 0.1 && b.Width > 0.01
+            ? targetWidthMm.Value / b.Width
+            : null;
+        double? scaleH = targetHeightMm.HasValue && targetHeightMm.Value > 0.1 && b.Height > 0.01
+            ? targetHeightMm.Value / b.Height
+            : null;
+
+        double? factor = (scaleW, scaleH) switch
+        {
+            (not null, not null) => Math.Min(scaleW.Value, scaleH.Value),
+            (not null, null) => scaleW.Value,
+            (null, not null) => scaleH.Value,
+            _ => null
+        };
+
+        if (factor.HasValue)
+            ScaleUniform(factor.Value, maxPwm);
     }
 
     public IReadOnlyList<(double X, double Y)> GetEngravingBurningPointsSample(int maxPoints = 15000) =>

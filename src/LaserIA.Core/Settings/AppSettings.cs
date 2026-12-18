@@ -49,11 +49,25 @@ public sealed class MachineProfile
     }
 }
 
+public enum AiThinkingLevel
+{
+    Off = 0,
+    Low = 1,
+    Medium = 2,
+    High = 3
+}
+
 public sealed class GeminiSettings
 {
     public string EncryptedApiKey { get; set; } = string.Empty;
     public string ModelId { get; set; } = "gemini-3.5-flash-lite";
     public double Temperature { get; set; } = 0.2;
+    public AiThinkingLevel ThinkingLevel { get; set; } = AiThinkingLevel.Low;
+    public bool EnableDualModelOrchestration { get; set; } = false;
+    public string PlannerModelId { get; set; } = string.Empty;
+    public string ExecutorModelId { get; set; } = string.Empty;
+    public AiThinkingLevel PlannerThinkingLevel { get; set; } = AiThinkingLevel.Medium;
+    public AiThinkingLevel ExecutorThinkingLevel { get; set; } = AiThinkingLevel.Low;
     public bool AllowImageVision { get; set; } = true;
     public bool AllowCameraVision { get; set; } = true;
     public int MaxVisionPx { get; set; } = 768;
@@ -63,10 +77,33 @@ public sealed class GeminiSettings
     public string GetApiKey() => SecretStore.Unprotect(EncryptedApiKey);
     public void SetApiKey(string? plainKey) => EncryptedApiKey = SecretStore.Protect(plainKey);
 
+    public GeminiSettings CloneWithOverride(string modelId, AiThinkingLevel thinkingLevel) => new()
+    {
+        EncryptedApiKey = EncryptedApiKey,
+        ModelId = string.IsNullOrWhiteSpace(modelId) ? ModelId : modelId.Trim(),
+        Temperature = Temperature,
+        ThinkingLevel = Enum.IsDefined(typeof(AiThinkingLevel), thinkingLevel) ? thinkingLevel : ThinkingLevel,
+        EnableDualModelOrchestration = EnableDualModelOrchestration,
+        PlannerModelId = PlannerModelId,
+        ExecutorModelId = ExecutorModelId,
+        PlannerThinkingLevel = PlannerThinkingLevel,
+        ExecutorThinkingLevel = ExecutorThinkingLevel,
+        AllowImageVision = AllowImageVision,
+        AllowCameraVision = AllowCameraVision,
+        MaxVisionPx = MaxVisionPx,
+        TimeoutSeconds = TimeoutSeconds,
+        VoiceAutoSpeakReplies = VoiceAutoSpeakReplies
+    };
+
     public void ValidateAndClamp()
     {
         if (string.IsNullOrWhiteSpace(ModelId)) ModelId = "gemini-3.5-flash-lite";
+        PlannerModelId = (PlannerModelId ?? string.Empty).Trim();
+        ExecutorModelId = (ExecutorModelId ?? string.Empty).Trim();
         Temperature = Math.Clamp(Temperature, 0.0, 1.5);
+        if (!Enum.IsDefined(typeof(AiThinkingLevel), ThinkingLevel)) ThinkingLevel = AiThinkingLevel.Low;
+        if (!Enum.IsDefined(typeof(AiThinkingLevel), PlannerThinkingLevel)) PlannerThinkingLevel = AiThinkingLevel.Medium;
+        if (!Enum.IsDefined(typeof(AiThinkingLevel), ExecutorThinkingLevel)) ExecutorThinkingLevel = AiThinkingLevel.Low;
         MaxVisionPx = Math.Clamp(MaxVisionPx, 256, 1536);
         TimeoutSeconds = Math.Clamp(TimeoutSeconds, 15, 300);
     }

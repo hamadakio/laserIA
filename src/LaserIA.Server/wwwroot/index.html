@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LaserIA — Estúdio Laser AI-First</title>
-  <link rel="stylesheet" href="/css/studio.css" />
+  <link rel="stylesheet" href="/css/studio.css?v=20261218" />
 </head>
 <body>
   <div class="app-shell">
@@ -98,32 +98,96 @@
       <section class="ai-panel">
         <div class="ai-header">
           <div class="ai-title">
-            <span class="spark">✨</span>
+            <div class="ai-badge" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
+            </div>
             <div>
               <strong>Copiloto Gemini</strong>
-              <small id="aiModelBadge">gemini-3.5-flash-lite</small>
+              <span class="ai-model-pill mono" id="aiModelBadge">gemini-3.5-flash-lite</span>
             </div>
           </div>
           <div class="ai-header-btns">
-            <label class="toggle-chip" title="Ler respostas da IA em voz alta">
-              <input type="checkbox" id="chkSpeakReplies" /> 🔊
+            <label class="pill-toggle" title="Ler respostas da IA em voz alta">
+              <input type="checkbox" id="chkSpeakReplies" />
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              <span>Voz</span>
             </label>
-            <button class="btn btn-xs btn-ghost" id="btnResetChat" title="Nova conversa">🗑</button>
+            <button type="button" class="btn-icon" id="btnResetChat" title="Nova conversa">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- LIVE AI USAGE & ORCHESTRATION BAR -->
+        <div class="ai-usage-bar" id="aiUsageBar" title="Uso da sessão do modelo Gemini (tokens, requisições e latência)">
+          <div class="usage-row">
+            <span class="usage-lead">
+              <span class="ai-status-dot" id="aiStatusDot"></span>
+              Uso IA
+              <span class="usage-tier tier-low" id="aiUsageTier">Baixo</span>
+            </span>
+            <div class="usage-badges mono">
+              <span class="usage-pill accent" id="aiUsageTotal">0 tok</span>
+              <span class="usage-pill" id="aiUsageReqs">0 req</span>
+              <span class="usage-pill" id="aiUsageLatency">—</span>
+            </div>
+          </div>
+          <div class="usage-row usage-sub">
+            <span class="mono">In: <b id="aiUsageIn">0</b> · Out: <b id="aiUsageOut">0</b> · Ctx: <b id="aiUsageCtx">0/18</b></span>
+            <div class="usage-bar-bg"><div class="usage-bar-fill" id="aiCtxBar"></div></div>
+          </div>
+          <div class="ai-level-row">
+            <div class="segmented-levels" id="aiLevelPicker" role="group" aria-label="Nível de raciocínio">
+              <span class="lvl-caption">Nível:</span>
+              <button type="button" class="lvl-btn" data-level="0" title="Desligado / Mínimo (mais barato e rápido)">Mín</button>
+              <button type="button" class="lvl-btn active" data-level="1" title="Baixo (bom custo-benefício)">Baixo</button>
+              <button type="button" class="lvl-btn" data-level="2" title="Médio (equilibrado)">Médio</button>
+              <button type="button" class="lvl-btn" data-level="3" title="Alto (raciocínio máximo)">Alto</button>
+            </div>
+            <button type="button" class="dual-toggle" id="btnToggleDualOrch" title="Orquestração Dual: um modelo forte para pensar + um econômico para executar ferramentas">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.5 8.5L15.5 15.5"/><path d="M18 6v4"/><path d="M16 8h4"/></svg>
+              Dual
+            </button>
+          </div>
+          <div class="ai-dual-panel hidden" id="aiDualPanel">
+            <div class="dual-grid">
+              <label class="dual-field">
+                <span>Pensar (Plano)</span>
+                <select id="chatPlannerModel" class="dual-select"></select>
+              </label>
+              <label class="dual-field">
+                <span>Executar (Ações)</span>
+                <select id="chatExecutorModel" class="dual-select"></select>
+              </label>
+            </div>
+            <div class="dual-split mono" id="aiDualSplit">Pensar: 0 req / 0 tok · Executar: 0 req / 0 tok</div>
           </div>
         </div>
 
         <div class="ai-suggestions" id="aiSuggestions">
-          <button class="chip" data-prompt="Crie um chaveiro redondo de 45mm com o texto Akio e furo de 4mm para MDF 3mm">🏷 Criar chaveiro</button>
-          <button class="chip" data-prompt="Prepare esta imagem para gravar em MDF 3mm com 80mm centralizada e corte em volta sem margem">🪵 Gravar + Cortar MDF</button>
-          <button class="chip" data-prompt="Olhe a mesa pela câmera e me diga onde posicionar a peça">📸 Analisar mesa</button>
-          <button class="chip" data-prompt="Gere uma matriz de teste de velocidade e potência para calibrar MDF 3mm">🧪 Matriz teste</button>
+          <button type="button" class="chip" data-prompt="Crie um chaveiro redondo de 45mm com o texto Akio e furo de 4mm para MDF 3mm">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2H2v10l9.29 9.29a1 1 0 0 0 1.42 0l8.58-8.58a1 1 0 0 0 0-1.42L12 2z"/><circle cx="7" cy="7" r="1.5"/></svg>
+            Criar chaveiro
+          </button>
+          <button type="button" class="chip" data-prompt="Prepare esta imagem para gravar em MDF 3mm com 8 cm centralizada e corte contorno separado em volta">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M5 12h14"/><rect x="3" y="3" width="18" height="18" rx="3"/></svg>
+            Gravar + Cortar MDF
+          </button>
+          <button type="button" class="chip" data-prompt="Olhe a mesa pela câmera e me diga onde posicionar a peça">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            Analisar mesa
+          </button>
+          <button type="button" class="chip" data-prompt="Gere uma matriz de teste de velocidade e potência para calibrar MDF 3mm">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+            Matriz teste
+          </button>
         </div>
 
         <div class="chat-messages" id="chatMessages">
           <div class="msg assistant">
             <div class="msg-bubble">
-              Olá! Sou o <strong>LaserIA</strong> com Gemini integrado. Arraste uma imagem/SVG ou descreva em linguagem natural (texto ou voz) o que quer gravar ou cortar.
-              <br/><small class="muted">Dica: configure sua chave de API em <b>⚙ API & Máquina</b> e conecte no <b>🧪 Emulador</b> para testar tudo ao vivo!</small>
+              Olá! Sou o <strong>LaserIA</strong> com Gemini integrado. Arraste uma imagem/SVG ou descreva em linguagem natural (texto ou voz, em <strong>mm</strong> ou <strong>cm</strong>) o que quer gravar ou cortar.
+              <br/><small class="muted">Dica: configure sua chave de API em <b>API &amp; Máquina</b> e conecte no <b>Emulador</b> para testar tudo ao vivo!</small>
             </div>
           </div>
         </div>
@@ -141,17 +205,28 @@
 
         <div class="chat-composer">
           <div class="composer-tools">
-            <label class="btn btn-xs btn-ghost" title="Enviar Imagem / SVG / DXF / G-code">
-              📎 Arquivo <input type="file" id="fileUploadInput" hidden accept="image/*,.svg,.dxf,.nc,.gcode,.gc,.tap" />
+            <label class="composer-pill" title="Enviar Imagem / SVG / DXF / G-code">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              <span>Arquivo</span>
+              <input type="file" id="fileUploadInput" hidden accept="image/*,.svg,.dxf,.nc,.gcode,.gc,.tap" />
             </label>
-            <label class="toggle-chip" title="Anexar foto atual da câmera da mesa junto com a mensagem">
-              <input type="checkbox" id="chkAttachCamera" /> 📸 Incluir Câmera
+            <label class="composer-pill pill-toggle" title="Anexar foto atual da câmera da mesa junto com a mensagem">
+              <input type="checkbox" id="chkAttachCamera" />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              <span>Câmera</span>
             </label>
-            <button class="btn btn-xs btn-ghost" id="btnVoiceMic" title="Segure ou clique para falar comando em PT-BR">🎤 Falar</button>
+            <button type="button" class="composer-pill" id="btnVoiceMic" title="Clique para falar comando em PT-BR">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+              <span class="voice-label">Falar</span>
+            </button>
           </div>
           <div class="composer-row">
-            <textarea id="chatInput" rows="2" placeholder="Ex: Grave essa logo em MDF 3mm com 70mm e corte círculo em volta..."></textarea>
-            <button class="btn btn-primary" id="btnSendChat">Enviar</button>
+            <textarea id="chatInput" rows="2" placeholder="Ex: Grave essa logo com 10 cm de altura em MDF 3mm baixo relevo e corte contorno separado..."></textarea>
+            <button type="button" class="btn btn-primary btn-send" id="btnSendChat" title="Enviar mensagem (Enter)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+              <span>Enviar</span>
+            </button>
           </div>
         </div>
       </section>
@@ -180,6 +255,39 @@
             <button class="btn btn-xs btn-ghost" id="btnRefreshModels">↻ Listar</button>
           </div>
         </label>
+        <label>Nível de raciocínio (padrão):
+          <select id="setThinkingLevel">
+            <option value="0">Desligado / Mínimo (mais econômico)</option>
+            <option value="1">Baixo (rápido e barato)</option>
+            <option value="2">Médio (equilibrado)</option>
+            <option value="3">Alto (raciocínio máximo)</option>
+          </select>
+        </label>
+        <label class="inline-check">
+          <input type="checkbox" id="setDualOrch" /> Orquestração Dual (modelo forte para pensar + econômico para executar)
+        </label>
+        <div class="two-col" id="setDualGrid">
+          <label>Modelo Pensador (Plano):
+            <select id="setPlannerModel"></select>
+          </label>
+          <label>Nível Pensador:
+            <select id="setPlannerThinking">
+              <option value="1">Baixo</option>
+              <option value="2">Médio</option>
+              <option value="3">Alto</option>
+            </select>
+          </label>
+          <label>Modelo Executor (Ações):
+            <select id="setExecutorModel"></select>
+          </label>
+          <label>Nível Executor:
+            <select id="setExecutorThinking">
+              <option value="0">Desligado / Mínimo</option>
+              <option value="1">Baixo</option>
+              <option value="2">Médio</option>
+            </select>
+          </label>
+        </div>
 
         <div class="section-label">Perfil do Laser e Mesa</div>
         <div class="two-col">
@@ -307,6 +415,6 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js"></script>
+  <script type="module" src="/js/app.js?v=20261218"></script>
 </body>
 </html>

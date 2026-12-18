@@ -1,7 +1,7 @@
-import { Canvas2DRenderer } from './canvas2d.js';
-import { Canvas3DRenderer } from './canvas3d.js';
-import { AiCopilot } from './ai-copilot.js';
-import { ManualDock } from './manual-dock.js';
+import { Canvas2DRenderer } from './canvas2d.js?v=20261218';
+import { Canvas3DRenderer } from './canvas3d.js?v=20261218';
+import { AiCopilot } from './ai-copilot.js?v=20261218';
+import { ManualDock } from './manual-dock.js?v=20261218';
 
 class LaserIaApp {
   constructor() {
@@ -119,7 +119,8 @@ class LaserIaApp {
     const resp = await fetch('/api/workspace/upload', { method: 'POST', body: fd });
     if (resp.ok) {
       await this.refreshWorkspace();
-      this.copilot.appendMessage('assistant', `Arquivo **${file.name}** carregado na mesa! Diga em que material deseja gravar/cortar ou ajuste manualmente no menu à esquerda.`);
+      await this.copilot.loadUsage();
+      this.copilot.appendMessage('assistant', `Arquivo **${file.name}** carregado na mesa! Diga em que material deseja gravar/cortar (em mm ou cm) ou ajuste manualmente no menu à esquerda.`);
     }
   }
 
@@ -148,7 +149,7 @@ class LaserIaApp {
     const meta = document.getElementById('jobMetaLabel');
     if (s?.hasJob && s.drawingBounds?.isValid) {
       const b = s.drawingBounds;
-      meta.textContent = `${s.jobName} • ${b.width.toFixed(1)}×${b.height.toFixed(1)}mm @ X${b.minX.toFixed(1)} Y${b.minY.toFixed(1)} • ${s.lineCount} linhas${s.cutAround?.enabled ? ` • +CutAround (${s.cutAround.marginMm}mm)` : ''}`;
+      meta.textContent = `${s.jobName} • ${b.width.toFixed(1)}×${b.height.toFixed(1)}mm (${(b.width / 10).toFixed(2)}×${(b.height / 10).toFixed(2)}cm) @ X${b.minX.toFixed(1)} Y${b.minY.toFixed(1)} • ${s.lineCount} linhas${s.cutAround?.enabled ? ` • +CutAround (${s.cutAround.marginMm}mm)` : ''}`;
     } else {
       meta.textContent = 'Mesa vazia — arraste foto, SVG, DXF ou G-code, ou peça à IA →';
     }
@@ -354,6 +355,7 @@ class LaserIaApp {
     document.getElementById('aiModelBadge').textContent = s.gemini?.modelId || 'gemini-3.5-flash-lite';
     document.getElementById('chkSpeakReplies').checked = !!s.gemini?.voiceAutoSpeakReplies;
     this.canvas2d.cameraOpacity = s.cameraCalibration?.overlayOpacity ?? 0.45;
+    await this.copilot.loadUsage();
   }
 
   async openSettingsModal() {
@@ -362,7 +364,16 @@ class LaserIaApp {
     document.getElementById('setGeminiKey').placeholder = s.gemini.hasApiKey ? '•••••••• (chave salva; digite para trocar)' : 'AIza...';
     document.getElementById('testKeyResult').textContent = s.gemini.hasApiKey ? 'Chave configurada.' : 'Nenhuma chave configurada.';
 
-    await this.loadGeminiModels(s.gemini.modelId);
+    await this.loadGeminiModels(s.gemini.modelId, s.gemini.plannerModelId, s.gemini.executorModelId);
+
+    document.getElementById('setThinkingLevel').value = String(s.gemini.thinkingLevel ?? 1);
+    const dualChk = document.getElementById('setDualOrch');
+    dualChk.checked = !!s.gemini.enableDualModelOrchestration;
+    document.getElementById('setPlannerThinking').value = String(s.gemini.plannerThinkingLevel ?? 2);
+    document.getElementById('setExecutorThinking').value = String(s.gemini.executorThinkingLevel ?? 1);
+    const syncDualVis = () => document.getElementById('setDualGrid').classList.toggle('hidden', !dualChk.checked);
+    dualChk.onchange = syncDualVis;
+    syncDualVis();
 
     const m = s.machine;
     document.getElementById('setMachineName').value = m.machineName;
@@ -378,8 +389,10 @@ class LaserIaApp {
     document.getElementById('settingsModal').classList.remove('hidden');
   }
 
-  async loadGeminiModels(selectedId = null) {
+  async loadGeminiModels(selectedId = null, plannerId = null, executorId = null) {
     const sel = document.getElementById('setGeminiModel');
+    const plannerSel = document.getElementById('setPlannerModel');
+    const executorSel = document.getElementById('setExecutorModel');
     const typedKey = document.getElementById('setGeminiKey')?.value?.trim() || null;
     const current = selectedId || sel.value || 'gemini-3.5-flash-lite';
     const resp = await fetch('/api/ai/models', {
@@ -391,7 +404,17 @@ class LaserIaApp {
     const models = data.models || [];
     const hasCurrent = models.some((m) => m.id === current);
     const activeId = (!hasCurrent && models.length > 0) ? models[0].id : current;
-    sel.innerHTML = models.map((m) => `<option value="${m.id}" ${m.id === activeId ? 'selected' : ''}>${m.displayName || m.id}</option>`).join('');
+    const renderOpts = (targetId) => models.map((m) => `<option value="${m.id}" ${m.id === targetId ? 'selected' : ''}>${m.displayName || m.id}</option>`).join('');
+    sel.innerHTML = renderOpts(activeId);
+    if (plannerSel) {
+      const targetP = plannerId || plannerSel.value || activeId;
+      plannerSel.innerHTML = renderOpts(models.some((m) => m.id === targetP) ? targetP : activeId);
+    }
+    if (executorSel) {
+      const targetE = executorId || executorSel.value || activeId;
+      executorSel.innerHTML = renderOpts(models.some((m) => m.id === targetE) ? targetE : activeId);
+    }
+    this.copilot.setAvailableModels(models);
     if (data.warning) {
       document.getElementById('testKeyResult').textContent = `⚠ ${data.warning}`;
     }
@@ -418,6 +441,12 @@ class LaserIaApp {
     const payload = {
       geminiApiKey: document.getElementById('setGeminiKey').value || null,
       geminiModelId: document.getElementById('setGeminiModel').value,
+      thinkingLevel: Number(document.getElementById('setThinkingLevel').value),
+      enableDualModelOrchestration: document.getElementById('setDualOrch').checked,
+      plannerModelId: document.getElementById('setPlannerModel').value,
+      executorModelId: document.getElementById('setExecutorModel').value,
+      plannerThinkingLevel: Number(document.getElementById('setPlannerThinking').value),
+      executorThinkingLevel: Number(document.getElementById('setExecutorThinking').value),
       voiceAutoSpeakReplies: document.getElementById('chkSpeakReplies').checked,
       machine: {
         machineName: document.getElementById('setMachineName').value,

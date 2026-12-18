@@ -5,8 +5,28 @@ export class AiCopilot {
     this.inputEl = document.getElementById('chatInput');
     this.sendBtn = document.getElementById('btnSendChat');
     this.voiceBtn = document.getElementById('btnVoiceMic');
+    this.voiceLabelEl = this.voiceBtn?.querySelector('.voice-label') || null;
     this.attachCamChk = document.getElementById('chkAttachCamera');
     this.speakChk = document.getElementById('chkSpeakReplies');
+    this.statusDot = document.getElementById('aiStatusDot');
+    this.usageBar = document.getElementById('aiUsageBar');
+    this.usageTotalEl = document.getElementById('aiUsageTotal');
+    this.usageReqsEl = document.getElementById('aiUsageReqs');
+    this.usageLatencyEl = document.getElementById('aiUsageLatency');
+    this.usageInEl = document.getElementById('aiUsageIn');
+    this.usageOutEl = document.getElementById('aiUsageOut');
+    this.usageCtxEl = document.getElementById('aiUsageCtx');
+    this.ctxBarEl = document.getElementById('aiCtxBar');
+    this.modelBadgeEl = document.getElementById('aiModelBadge');
+    this.usageTierEl = document.getElementById('aiUsageTier');
+    this.levelPickerEl = document.getElementById('aiLevelPicker');
+    this.dualToggleBtn = document.getElementById('btnToggleDualOrch');
+    this.dualPanelEl = document.getElementById('aiDualPanel');
+    this.chatPlannerSel = document.getElementById('chatPlannerModel');
+    this.chatExecutorSel = document.getElementById('chatExecutorModel');
+    this.dualSplitEl = document.getElementById('aiDualSplit');
+    this.dualEnabled = false;
+    this.availableModels = [];
 
     this.safetyCard = document.getElementById('safetyCard');
     this.safetyTitle = document.getElementById('safetyTitle');
@@ -20,6 +40,164 @@ export class AiCopilot {
     this.speechRec = null;
 
     this._bindEvents();
+    this.loadModels();
+    this.loadUsage();
+  }
+
+  async loadModels() {
+    try {
+      const resp = await fetch('/api/ai/models');
+      if (resp.ok) {
+        const data = await resp.json();
+        this.setAvailableModels(data.models || []);
+      }
+    } catch { }
+  }
+
+  setAvailableModels(models) {
+    this.availableModels = models || [];
+    const fill = (sel) => {
+      if (!sel || !this.availableModels.length) return;
+      const prev = sel.value;
+      sel.innerHTML = this.availableModels.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.displayName || m.id)}</option>`).join('');
+      if (prev && this.availableModels.some((m) => m.id === prev)) sel.value = prev;
+    };
+    fill(this.chatPlannerSel);
+    fill(this.chatExecutorSel);
+    if (this.lastStats) this.updateUsage(this.lastStats);
+  }
+
+  async updateOrchestration(payload) {
+    try {
+      const resp = await fetch('/api/ai/orchestration', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.usage) this.updateUsage(data.usage);
+      }
+    } catch { }
+  }
+
+  async loadUsage() {
+    try {
+      const resp = await fetch('/api/ai/usage');
+      if (resp.ok) {
+        const stats = await resp.json();
+        this.updateUsage(stats);
+      }
+    } catch { }
+  }
+
+  setBusy(isBusy) {
+    if (this.statusDot)
+      this.statusDot.classList.toggle('busy', !!isBusy);
+  }
+
+  updateUsage(stats) {
+    if (!stats) return;
+    this.lastStats = stats;
+    const fmtTok = (n) => {
+      const v = Number(n || 0);
+      return v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k` : `${v}`;
+    };
+    const fmtLat = (ms) => {
+      const v = Number(ms || 0);
+      if (v <= 0) return '—';
+      return v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`;
+    };
+    const shortModel = (id) => String(id || '').replace(/^gemini-/i, '');
+
+    this.dualEnabled = !!stats.dualModeEnabled;
+    if (this.modelBadgeEl) {
+      this.modelBadgeEl.textContent = this.dualEnabled
+        ? `${shortModel(stats.plannerModelId)} → ${shortModel(stats.executorModelId)}`
+        : (stats.modelId || '—');
+    }
+
+    if (this.usageTierEl) {
+      const tier = stats.usageTier || 'Baixo';
+      this.usageTierEl.textContent = tier;
+      this.usageTierEl.className = 'usage-tier ' + (
+        tier === 'Muito Alto' ? 'tier-very-high' :
+        tier === 'Alto' ? 'tier-high' :
+        tier === 'Médio' ? 'tier-medium' : 'tier-low'
+      );
+    }
+
+    const levelMap = { Off: 0, Low: 1, Medium: 2, High: 3 };
+    const activeLvl = levelMap[stats.thinkingLevel] ?? (Number(stats.thinkingLevel) || 1);
+    if (this.levelPickerEl) {
+      this.levelPickerEl.querySelectorAll('.lvl-btn').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.level) === activeLvl);
+      });
+    }
+
+    if (this.dualToggleBtn) this.dualToggleBtn.classList.toggle('active', this.dualEnabled);
+    if (this.dualPanelEl) this.dualPanelEl.classList.toggle('hidden', !this.dualEnabled);
+
+    const ensureOption = (sel, val) => {
+      if (!sel || !val) return;
+      if (![...sel.options].some((o) => o.value === val)) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = val;
+        sel.appendChild(opt);
+      }
+      sel.value = val;
+    };
+    ensureOption(this.chatPlannerSel, stats.plannerModelId);
+    ensureOption(this.chatExecutorSel, stats.executorModelId);
+
+    if (this.dualSplitEl) {
+      this.dualSplitEl.textContent =
+        `Pensar: ${stats.plannerRequests || 0} req / ${fmtTok(stats.plannerTotalTokens)} tok · ` +
+        `Executar: ${stats.executorRequests || 0} req / ${fmtTok(stats.executorTotalTokens)} tok`;
+    }
+
+    if (this.usageTotalEl)
+      this.usageTotalEl.textContent = `${fmtTok(stats.sessionTotalTokens)} tok`;
+    if (this.usageReqsEl)
+      this.usageReqsEl.textContent = `${stats.requests || 0} req`;
+    if (this.usageLatencyEl)
+      this.usageLatencyEl.textContent = fmtLat(stats.lastLatencyMs);
+    if (this.usageInEl)
+      this.usageInEl.textContent = fmtTok(stats.sessionPromptTokens);
+    if (this.usageOutEl)
+      this.usageOutEl.textContent = fmtTok(stats.sessionOutputTokens);
+
+    const ctxCount = Number(stats.historyMessageCount || 0);
+    const ctxMax = Math.max(1, Number(stats.maxHistoryMessages || 18));
+    if (this.usageCtxEl)
+      this.usageCtxEl.textContent = `${ctxCount}/${ctxMax}`;
+    if (this.ctxBarEl) {
+      const pct = Math.min(100, (ctxCount / ctxMax) * 100);
+      this.ctxBarEl.style.width = `${pct.toFixed(0)}%`;
+      this.ctxBarEl.style.background = pct >= 85
+        ? 'linear-gradient(90deg, #f59e0b, #ef4444)'
+        : 'linear-gradient(90deg, var(--emerald), var(--accent))';
+    }
+
+    if (this.usageBar) {
+      const thinkLine = stats.sessionThoughtsTokens > 0
+        ? `\nThinking: ${stats.sessionThoughtsTokens} tok (último: ${stats.lastThoughtsTokens})`
+        : '';
+      const modeLine = this.dualEnabled
+        ? `\nOrquestração Dual: ${stats.plannerModelId} (${stats.plannerThinkingLevel}) → ${stats.executorModelId} (${stats.executorThinkingLevel})`
+        : `\nNível de raciocínio: ${stats.thinkingLevel || 'Low'}`;
+      this.usageBar.title =
+        `Modelo: ${stats.modelId || '—'} • Consumo: ${stats.usageTier || 'Baixo'}${modeLine}\n` +
+        `Sessão: ${stats.sessionTotalTokens || 0} tok (In ${stats.sessionPromptTokens || 0} / Out ${stats.sessionOutputTokens || 0})\n` +
+        `Último turno: ${stats.lastTotalTokens || 0} tok (In ${stats.lastPromptTokens || 0} / Out ${stats.lastOutputTokens || 0})${thinkLine}\n` +
+        `Requisições: ${stats.requests || 0} • Latência: ${fmtLat(stats.lastLatencyMs)} • Contexto: ${ctxCount}/${ctxMax}`;
+    }
+  }
+
+  _setVoiceLabel(text) {
+    if (this.voiceLabelEl) this.voiceLabelEl.textContent = text;
+    else this.voiceBtn.textContent = text;
   }
 
   _bindEvents() {
@@ -32,7 +210,11 @@ export class AiCopilot {
     });
 
     document.getElementById('btnResetChat').onclick = async () => {
-      await fetch('/api/ai/reset', { method: 'POST' });
+      const resp = await fetch('/api/ai/reset', { method: 'POST' });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (data?.usage) this.updateUsage(data.usage);
+      }
       this.messagesEl.innerHTML = '';
       this.hideSafetyCard();
       this.appendMessage('assistant', 'Conversa reiniciada. Como posso ajudar no seu próximo projeto a laser?');
@@ -58,6 +240,21 @@ export class AiCopilot {
     };
 
     this.voiceBtn.onclick = () => this.toggleVoice();
+
+    if (this.levelPickerEl) {
+      this.levelPickerEl.querySelectorAll('.lvl-btn').forEach((btn) => {
+        btn.onclick = () => this.updateOrchestration({ thinkingLevel: Number(btn.dataset.level) });
+      });
+    }
+    if (this.dualToggleBtn) {
+      this.dualToggleBtn.onclick = () => this.updateOrchestration({ enableDualModelOrchestration: !this.dualEnabled });
+    }
+    if (this.chatPlannerSel) {
+      this.chatPlannerSel.onchange = () => this.updateOrchestration({ plannerModelId: this.chatPlannerSel.value });
+    }
+    if (this.chatExecutorSel) {
+      this.chatExecutorSel.onchange = () => this.updateOrchestration({ executorModelId: this.chatExecutorSel.value });
+    }
   }
 
   async sendText(rawText) {
@@ -80,6 +277,7 @@ export class AiCopilot {
   async _streamToAgent(jsonBody, formData = null) {
     this.isSending = true;
     this.sendBtn.disabled = true;
+    this.setBusy(true);
     const bubble = this.appendMessage('assistant', '...');
     let accText = '';
 
@@ -109,8 +307,10 @@ export class AiCopilot {
             bubble.innerHTML = renderSimpleMarkdown(accText);
             this._scrollBottom();
           } else if (ev.type === 'ToolCompleted' && ev.text) {
-            this.appendToolPill(`🛠 ${ev.text}`);
+            this.appendToolPill(`✓ ${ev.text}`);
             if (this.onWorkspaceMaybeChanged) this.onWorkspaceMaybeChanged();
+          } else if (ev.type === 'UsageUpdated' && ev.usage) {
+            this.updateUsage(ev.usage);
           } else if (ev.type === 'SafetyConfirmationRequired' && ev.pendingAction) {
             this.showSafetyCard(ev.pendingAction);
           } else if (ev.type === 'Error') {
@@ -133,6 +333,8 @@ export class AiCopilot {
     } finally {
       this.isSending = false;
       this.sendBtn.disabled = false;
+      this.setBusy(false);
+      this.loadUsage();
       this._scrollBottom();
     }
   }
@@ -142,7 +344,7 @@ export class AiCopilot {
     if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
       this.mediaRecorder.stop();
       this.voiceBtn.classList.remove('recording');
-      this.voiceBtn.textContent = '🎤 Falar';
+      this._setVoiceLabel('Falar');
       return;
     }
 
@@ -152,7 +354,7 @@ export class AiCopilot {
         this.speechRec.stop();
         this.speechRec = null;
         this.voiceBtn.classList.remove('recording');
-        this.voiceBtn.textContent = '🎤 Falar';
+        this._setVoiceLabel('Falar');
         return;
       }
       const rec = new SpeechRec();
@@ -166,11 +368,11 @@ export class AiCopilot {
       rec.onend = () => {
         this.speechRec = null;
         this.voiceBtn.classList.remove('recording');
-        this.voiceBtn.textContent = '🎤 Falar';
+        this._setVoiceLabel('Falar');
       };
       this.speechRec = rec;
       this.voiceBtn.classList.add('recording');
-      this.voiceBtn.textContent = '⏹ Ouvindo...';
+      this._setVoiceLabel('Ouvindo...');
       rec.start();
       return;
     }
@@ -190,7 +392,7 @@ export class AiCopilot {
         if (blob.size > 500) await this.sendAudioBlob(blob);
       };
       this.voiceBtn.classList.add('recording');
-      this.voiceBtn.textContent = '⏹ Parar Áudio';
+      this._setVoiceLabel('Parar');
       this.mediaRecorder.start();
     } catch (e) {
       this.appendMessage('assistant', `Não foi possível acessar o microfone: ${e.message}`);
@@ -245,9 +447,43 @@ function escapeHtml(s) {
 }
 
 function renderSimpleMarkdown(text) {
-  let h = escapeHtml(text || '');
-  h = h.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  h = h.replace(/`([^`]+)`/g, '<code class="mono">$1</code>');
-  h = h.replace(/\n/g, '<br/>');
-  return h;
+  const inlineFmt = (s) => s
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/`([^`]+)`/g, '<code class="mono md-code">$1</code>');
+
+  const lines = escapeHtml(text || '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let inList = false;
+  const closeList = () => {
+    if (inList) {
+      out.push('</ul>');
+      inList = false;
+    }
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^-{3,}$/.test(trimmed)) {
+      closeList();
+      out.push('<hr class="md-hr"/>');
+    } else if (/^#{1,4}\s+/.test(trimmed)) {
+      closeList();
+      out.push(`<div class="md-h">${inlineFmt(trimmed.replace(/^#{1,4}\s+/, ''))}</div>`);
+    } else if (/^[-*]\s+/.test(trimmed)) {
+      if (!inList) {
+        out.push('<ul class="md-list">');
+        inList = true;
+      }
+      out.push(`<li>${inlineFmt(trimmed.replace(/^[-*]\s+/, ''))}</li>`);
+    } else if (trimmed.length === 0) {
+      closeList();
+      out.push('<br/>');
+    } else {
+      closeList();
+      out.push(`${inlineFmt(rawLine)}<br/>`);
+    }
+  }
+  closeList();
+  return out.join('').replace(/(<br\/>)+$/, '');
 }

@@ -62,17 +62,21 @@ public sealed class GeminiToolDefinition
     public object ParametersSchema { get; init; } = new { type = "object", properties = new { } };
 }
 
+public sealed record GeminiUsageMetadata(int PromptTokens, int OutputTokens, int ThoughtsTokens, int TotalTokens);
+
 public enum GeminiStreamEventKind
 {
     TextDelta = 0,
     ToolCall = 1,
-    Completed = 2
+    Completed = 2,
+    Usage = 3
 }
 
 public sealed record GeminiStreamEvent(
     GeminiStreamEventKind Kind,
     string? TextDelta = null,
-    GeminiToolCall? ToolCall = null);
+    GeminiToolCall? ToolCall = null,
+    GeminiUsageMetadata? Usage = null);
 
 public sealed class GeminiApiException : Exception
 {

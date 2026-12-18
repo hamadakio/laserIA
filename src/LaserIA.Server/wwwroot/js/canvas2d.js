@@ -8,6 +8,7 @@ export class Canvas2DRenderer {
     this.bedH = 400;
     this.segments = [];
     this.cutPolygon = [];
+    this.cutPolygons = [];
     this.bounds = null;
 
     this.showCamera = true;
@@ -48,6 +49,9 @@ export class Canvas2DRenderer {
     }
     this.segments = nextSegs;
     this.cutPolygon = state.cutAroundPolygon || [];
+    this.cutPolygons = state.cutAroundPolygons?.length
+      ? state.cutAroundPolygons
+      : (this.cutPolygon.length >= 3 ? [this.cutPolygon] : []);
     this.bounds = nextBounds;
     this.render();
   }
@@ -265,16 +269,19 @@ export class Canvas2DRenderer {
       ctx.fillStyle = outOfBed
         ? 'rgba(239, 68, 68, 0.15)'
         : `rgba(16, 185, 129, ${this.isDraggingJob ? 0.14 : 0.08})`;
-      if (this.cutPolygon.length >= 3) {
-        ctx.beginPath();
-        const [f0x, f0y] = this.worldToScreen(this.cutPolygon[0].x + dx, this.cutPolygon[0].y + dy);
-        ctx.moveTo(f0x, f0y);
-        for (let i = 1; i < this.cutPolygon.length; i++) {
-          const [fx, fy] = this.worldToScreen(this.cutPolygon[i].x + dx, this.cutPolygon[i].y + dy);
-          ctx.lineTo(fx, fy);
+      if (this.cutPolygons.length > 0) {
+        for (const poly of this.cutPolygons) {
+          if (poly.length < 3) continue;
+          ctx.beginPath();
+          const [f0x, f0y] = this.worldToScreen(poly[0].x + dx, poly[0].y + dy);
+          ctx.moveTo(f0x, f0y);
+          for (let i = 1; i < poly.length; i++) {
+            const [fx, fy] = this.worldToScreen(poly[i].x + dx, poly[i].y + dy);
+            ctx.lineTo(fx, fy);
+          }
+          ctx.closePath();
+          ctx.fill();
         }
-        ctx.closePath();
-        ctx.fill();
       } else {
         ctx.fillRect(xMin, yTop, xMax - xMin, yBot - yTop);
       }
@@ -308,21 +315,24 @@ export class Canvas2DRenderer {
       ctx.globalAlpha = 1;
     }
 
-    // CutAround Polygon highlight
-    if (this.cutPolygon.length >= 2) {
+    // CutAround Polygon(s) highlight
+    if (this.cutPolygons.length > 0) {
       ctx.save();
       ctx.setLineDash([6, 4]);
       ctx.strokeStyle = '#fb923c';
       ctx.lineWidth = 2;
-      ctx.beginPath();
-      const [p0x, p0y] = this.worldToScreen(this.cutPolygon[0].x + dx, this.cutPolygon[0].y + dy);
-      ctx.moveTo(p0x, p0y);
-      for (let i = 1; i < this.cutPolygon.length; i++) {
-        const [px, py] = this.worldToScreen(this.cutPolygon[i].x + dx, this.cutPolygon[i].y + dy);
-        ctx.lineTo(px, py);
+      for (const poly of this.cutPolygons) {
+        if (poly.length < 2) continue;
+        ctx.beginPath();
+        const [p0x, p0y] = this.worldToScreen(poly[0].x + dx, poly[0].y + dy);
+        ctx.moveTo(p0x, p0y);
+        for (let i = 1; i < poly.length; i++) {
+          const [px, py] = this.worldToScreen(poly[i].x + dx, poly[i].y + dy);
+          ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.stroke();
       }
-      ctx.closePath();
-      ctx.stroke();
       ctx.restore();
     }
 
@@ -349,7 +359,9 @@ export class Canvas2DRenderer {
       ctx.stroke();
 
       // Live used bed area pill badge
-      const label = `${outOfBed ? '⚠ FORA DA MESA • ' : 'Área: '}${(maxX - minX).toFixed(1)}×${(maxY - minY).toFixed(1)} mm  (X ${minX.toFixed(1)}–${maxX.toFixed(1)} • Y ${minY.toFixed(1)}–${maxY.toFixed(1)})`;
+      const wMm = maxX - minX;
+      const hMm = maxY - minY;
+      const label = `${outOfBed ? '⚠ FORA DA MESA • ' : 'Área: '}${wMm.toFixed(1)}×${hMm.toFixed(1)} mm (${(wMm / 10).toFixed(1)}×${(hMm / 10).toFixed(1)} cm)  X ${minX.toFixed(1)}–${maxX.toFixed(1)} • Y ${minY.toFixed(1)}–${maxY.toFixed(1)}`;
       ctx.font = '600 11px Consolas, monospace';
       const padX = 7;
       const boxW = ctx.measureText(label).width + padX * 2;

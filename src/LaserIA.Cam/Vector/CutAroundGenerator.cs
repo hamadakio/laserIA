@@ -15,7 +15,7 @@ public static class CutAroundGenerator
             throw new InvalidOperationException("Não há geometria de gravação válida para aplicar o corte em volta.");
 
         config.ValidateAndClamp();
-        var poly = BuildPolygon(doc, bounds, config);
+        var polygons = OrderPolygonsNearestNeighbor(BuildPolygons(doc, bounds, config), bounds.MinX, bounds.MinY);
 
         var commands = new List<GCodeCommand>();
         void Add(string line)
@@ -25,36 +25,54 @@ public static class CutAroundGenerator
         }
 
         int sVal = (int)Math.Round((config.PowerPercent / 100.0) * Math.Max(1, maxPwm));
-        Add("; === CutAround (Corte em Volta) ===");
+        Add($"; === CutAround (Corte em Volta — {polygons.Count} peça(s)) ===");
         Add("G90");
         Add("G21");
         Add("M5 S0");
         if (config.AirAssist) Add("M8");
         Add($"F{config.SpeedMmMin}");
 
-        double curZ = 0.0;
-        for (int pass = 1; pass <= config.Passes; pass++)
+        for (int polyIdx = 0; polyIdx < polygons.Count; polyIdx++)
         {
-            if (pass > 1 && config.ZStepMm > 0)
+            var poly = polygons[polyIdx];
+            if (poly.Count < 3) continue;
+
+            if (polygons.Count > 1)
+                Add($"; --- Peça {polyIdx + 1}/{polygons.Count} ---");
+
+            double curZ = 0.0;
+            for (int pass = 1; pass <= config.Passes; pass++)
             {
-                curZ -= config.ZStepMm;
-                Add($"G0 Z{curZ.ToString("0.###", CultureInfo.InvariantCulture)}");
+                if (pass > 1 && config.ZStepMm > 0)
+                {
+                    curZ -= config.ZStepMm;
+                    Add($"G0 Z{curZ.ToString("0.###", CultureInfo.InvariantCulture)}");
+                }
+
+                var p0 = poly[0];
+                Add($"G0 X{p0.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{p0.Y.ToString("0.###", CultureInfo.InvariantCulture)} S0");
+                Add($"{config.LaserMode} S{sVal}");
+                for (int i = 1; i < poly.Count; i++)
+                    Add($"G1 X{poly[i].X.ToString("0.###", CultureInfo.InvariantCulture)} Y{poly[i].Y.ToString("0.###", CultureInfo.InvariantCulture)}");
+                Add($"G1 X{p0.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{p0.Y.ToString("0.###", CultureInfo.InvariantCulture)}");
+                Add("M5 S0");
             }
 
-            var p0 = poly[0];
-            Add($"G0 X{p0.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{p0.Y.ToString("0.###", CultureInfo.InvariantCulture)} S0");
-            Add($"{config.LaserMode} S{sVal}");
-            for (int i = 1; i < poly.Count; i++)
-                Add($"G1 X{poly[i].X.ToString("0.###", CultureInfo.InvariantCulture)} Y{poly[i].Y.ToString("0.###", CultureInfo.InvariantCulture)}");
-            Add($"G1 X{p0.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{p0.Y.ToString("0.###", CultureInfo.InvariantCulture)}");
-            Add("M5 S0");
+            if (config.ZStepMm > 0 && curZ < 0 && polyIdx < polygons.Count - 1)
+                Add("G0 Z0");
         }
 
         if (config.AirAssist) Add("M9");
-        doc.SetCutAround(config, commands, poly, maxPwm);
+        doc.SetCutAround(config, commands, polygons.Select(p => (IReadOnlyList<(double X, double Y)>)p).ToList(), maxPwm);
     }
 
     public static List<(double X, double Y)> BuildPolygon(GCodeDocument doc, BoundingBox bounds, CutAroundConfig cfg)
+    {
+        var polys = BuildPolygons(doc, bounds, cfg);
+        return polys.Count > 0 ? polys[0] : new List<(double X, double Y)>();
+    }
+
+    public static List<List<(double X, double Y)>> BuildPolygons(GCodeDocument doc, BoundingBox bounds, CutAroundConfig cfg)
     {
         double m = cfg.MarginMm;
         double minX = bounds.MinX - m;
@@ -69,7 +87,7 @@ public static class CutAroundGenerator
         switch (cfg.Shape)
         {
             case CutAroundShape.RoundedRectangle:
-                return BuildRoundedRect(minX, minY, w, h, Math.Min(cfg.CornerRadiusMm, Math.Min(w, h) * 0.48));
+                return new() { BuildRoundedRect(minX, minY, w, h, Math.Min(cfg.CornerRadiusMm, Math.Min(w, h) * 0.48)) };
 
             case CutAroundShape.Circle:
             {
@@ -78,10 +96,10 @@ public static class CutAroundGenerator
                 {
                     var (mecCx, mecCy, mecR) = ComputeMinimumEnclosingCircle(pts);
                     double r = Math.Max(0.1, mecR + m);
-                    return BuildEllipse(mecCx, mecCy, r, r, 72);
+                    return new() { BuildEllipse(mecCx, mecCy, r, r, 72) };
                 }
                 double fallbackR = Math.Max(bounds.Width, bounds.Height) * 0.5 + m;
-                return BuildEllipse(cx, cy, fallbackR, fallbackR, 72);
+                return new() { BuildEllipse(cx, cy, fallbackR, fallbackR, 72) };
             }
 
             case CutAroundShape.Ellipse:
@@ -97,15 +115,46 @@ public static class CutAroundGenerator
                     double norm = Math.Sqrt(nx * nx + ny * ny);
                     if (norm > maxNorm) maxNorm = norm;
                 }
-                return BuildEllipse(cx, cy, rx0 * maxNorm + m, ry0 * maxNorm + m, 72);
+                return new() { BuildEllipse(cx, cy, rx0 * maxNorm + m, ry0 * maxNorm + m, 72) };
             }
 
             case CutAroundShape.Contour:
-                return BuildClipperContour(doc, minX, minY, maxX, maxY, m);
+                return BuildClipperContours(doc, minX, minY, maxX, maxY, cfg);
 
             default:
-                return new List<(double, double)> { (minX, minY), (maxX, minY), (maxX, maxY), (minX, maxY) };
+                return new() { new List<(double, double)> { (minX, minY), (maxX, minY), (maxX, maxY), (minX, maxY) } };
         }
+    }
+
+    private static List<List<(double X, double Y)>> OrderPolygonsNearestNeighbor(List<List<(double X, double Y)>> polys, double startX, double startY)
+    {
+        if (polys.Count <= 1) return polys;
+        var remaining = polys.Where(p => p.Count >= 3).ToList();
+        var ordered = new List<List<(double X, double Y)>>(remaining.Count);
+        double curX = startX, curY = startY;
+
+        while (remaining.Count > 0)
+        {
+            int bestIdx = 0;
+            double bestDist2 = double.MaxValue;
+            for (int i = 0; i < remaining.Count; i++)
+            {
+                var p0 = remaining[i][0];
+                double dx = p0.X - curX, dy = p0.Y - curY;
+                double d2 = dx * dx + dy * dy;
+                if (d2 < bestDist2)
+                {
+                    bestDist2 = d2;
+                    bestIdx = i;
+                }
+            }
+            var chosen = remaining[bestIdx];
+            remaining.RemoveAt(bestIdx);
+            ordered.Add(chosen);
+            curX = chosen[0].X;
+            curY = chosen[0].Y;
+        }
+        return ordered;
     }
 
     public static (double Cx, double Cy, double Radius) ComputeMinimumEnclosingCircle(IReadOnlyList<(double X, double Y)> rawPoints)
@@ -172,7 +221,10 @@ public static class CutAroundGenerator
         return (ux, uy, r);
     }
 
-    private static List<(double X, double Y)> BuildClipperContour(GCodeDocument doc, double fallbackMinX, double fallbackMinY, double fallbackMaxX, double fallbackMaxY, double marginMm)
+    private static List<List<(double X, double Y)>> BuildClipperContours(
+        GCodeDocument doc,
+        double fallbackMinX, double fallbackMinY, double fallbackMaxX, double fallbackMaxY,
+        CutAroundConfig cfg)
     {
         var fallbackRect = new List<(double X, double Y)>
         {
@@ -186,16 +238,17 @@ public static class CutAroundGenerator
         if (segments.Count == 0)
             segments = doc.Segments.Where(s => s.Kind == SegmentKind.Cut).ToList();
         if (segments.Count == 0)
-            return fallbackRect;
+            return new() { fallbackRect };
 
         var bounds = doc.EngravingBounds.IsValid ? doc.EngravingBounds : doc.DrawingBounds;
         double maxDim = bounds.IsValid ? Math.Max(bounds.Width, bounds.Height) : 0;
         if (maxDim < 0.1)
-            return fallbackRect;
+            return new() { fallbackRect };
 
-        // 1. Rasterize engraving strokes onto an occupancy grid padded for morphological closing
-        double cell = Math.Clamp(maxDim / 260.0, 0.15, 0.45);
-        double closeMm = Math.Clamp(maxDim * 0.016, 0.85, 1.8);
+        // 1. High-definition occupancy grid padded for morphological closing
+        double cell = Math.Clamp(maxDim / 520.0, 0.08, 0.25);
+        double baseCloseMm = Math.Clamp(maxDim * 0.006, 0.30, 0.65);
+        double closeMm = cfg.PartMergeGapMm > 0.05 ? Math.Max(baseCloseMm, cfg.PartMergeGapMm * 0.5) : baseCloseMm;
         int padCells = (int)Math.Ceiling(closeMm / cell) + 6;
         int gridW = (int)Math.Ceiling(bounds.Width / cell) + 2 * padCells + 1;
         int gridH = (int)Math.Ceiling(bounds.Height / cell) + 2 * padCells + 1;
@@ -242,51 +295,174 @@ public static class CutAroundGenerator
         for (int i = 0; i < finalMask.Length; i++)
             finalMask[i] = !outerReachable[i];
 
-        // 3. Bridge any disconnected 4-connected islands into one continuous sticker silhouette
-        int bridgeRadius = Math.Max(1, (int)Math.Ceiling(0.6 / cell));
-        if (BridgeDisconnectedComponents(finalMask, gridW, gridH, bridgeRadius))
+        // 3. Extract 4-connected components and drop tiny dust specks
+        var components = ExtractConnectedComponents(finalMask, gridW, gridH);
+        if (components.Count == 0)
+            return new() { fallbackRect };
+
+        double cellAreaMm2 = cell * cell;
+        double minNoiseAreaMm2 = Math.Max(0.20, maxDim * maxDim * 0.00004);
+        var keptComponents = components.Where(c => c.Count * cellAreaMm2 >= minNoiseAreaMm2).ToList();
+        if (keptComponents.Count == 0)
+            keptComponents.Add(components.OrderByDescending(c => c.Count).First());
+
+        var tracedContours = new List<List<(double X, double Y)>>();
+        if (!cfg.SeparateParts)
         {
-            var recheckOuter = MarkExterior4Connected(finalMask, gridW, gridH);
-            for (int i = 0; i < finalMask.Length; i++)
-                finalMask[i] = !recheckOuter[i];
+            // Keep only filtered components in mask, bridge into one continuous piece
+            var unifiedMask = new bool[gridW * gridH];
+            foreach (var comp in keptComponents)
+                foreach (var idx in comp)
+                    unifiedMask[idx] = true;
+
+            int bridgeRadius = Math.Max(1, (int)Math.Ceiling(0.6 / cell));
+            if (keptComponents.Count > 1 && BridgeDisconnectedComponents(unifiedMask, gridW, gridH, bridgeRadius))
+            {
+                var recheckOuter = MarkExterior4Connected(unifiedMask, gridW, gridH);
+                for (int i = 0; i < unifiedMask.Length; i++)
+                    unifiedMask[i] = !recheckOuter[i];
+            }
+
+            var single = TraceOuterBoundary(unifiedMask, gridW, gridH, originX, originY, cell);
+            if (single.Count >= 3)
+                tracedContours.Add(single);
+        }
+        else
+        {
+            // Trace each separated component on a tight local sub-grid
+            foreach (var comp in keptComponents)
+            {
+                int minGx = int.MaxValue, maxGx = int.MinValue;
+                int minGy = int.MaxValue, maxGy = int.MinValue;
+                foreach (var idx in comp)
+                {
+                    int gx = idx % gridW;
+                    int gy = idx / gridW;
+                    if (gx < minGx) minGx = gx;
+                    if (gx > maxGx) maxGx = gx;
+                    if (gy < minGy) minGy = gy;
+                    if (gy > maxGy) maxGy = gy;
+                }
+
+                const int localPad = 2;
+                int subW = (maxGx - minGx + 1) + localPad * 2;
+                int subH = (maxGy - minGy + 1) + localPad * 2;
+                var subMask = new bool[subW * subH];
+                foreach (var idx in comp)
+                {
+                    int lx = (idx % gridW) - minGx + localPad;
+                    int ly = (idx / gridW) - minGy + localPad;
+                    subMask[ly * subW + lx] = true;
+                }
+
+                double subOriginX = originX + (minGx - localPad) * cell;
+                double subOriginY = originY + (minGy - localPad) * cell;
+                var loop = TraceOuterBoundary(subMask, subW, subH, subOriginX, subOriginY, cell);
+                if (loop.Count >= 3)
+                    tracedContours.Add(loop);
+            }
         }
 
-        // 4. Trace CCW outer boundary grid loop (uniform cell spacing)
-        var contour = TraceOuterBoundary(finalMask, gridW, gridH, originX, originY, cell);
-        if (contour.Count < 3)
+        if (tracedContours.Count == 0)
         {
             var pts = doc.GetEngravingBurningPointsSample(12000);
-            contour = pts.Count >= 3 ? FramingGenerator.ComputeConvexHull(pts) : fallbackRect;
+            return new() { pts.Count >= 3 ? FramingGenerator.ComputeConvexHull(pts) : fallbackRect };
         }
 
-        // 5. Smooth grid stairsteps cleanly and simplify with closed RDP
-        contour = SmoothClosedPolygon(contour, passes: 2);
-        double rdpEps = Math.Clamp(maxDim * 0.004, 0.22, 0.55);
-        contour = SimplifyClosedPolygonRdp(contour, rdpEps);
+        // 4. Shrink-free Taubin smoothing + fine RDP + selective Chaikin curve refinement
+        double rdpEps = Math.Clamp(maxDim * 0.0016, 0.08, 0.18);
+        var paths = new Paths64(tracedContours.Count);
+        foreach (var raw in tracedContours)
+        {
+            var smoothed = SmoothClosedPolygonTaubin(raw, iterations: 4, lambda: 0.5, mu: -0.52);
+            var simplified = SimplifyClosedPolygonRdp(smoothed, rdpEps);
+            var refined = RefineCurvesChaikin(simplified, minTurnDeg: 15.0);
+            if (refined.Count < 3) continue;
+            paths.Add(new Path64(refined.Select(p => new Point64((long)Math.Round(p.X * Scale), (long)Math.Round(p.Y * Scale)))));
+        }
 
-        if (contour.Count < 3)
-            return fallbackRect;
+        if (paths.Count == 0)
+            return new() { fallbackRect };
 
-        // 6. Normalize winding & apply outward die-cut margin via Clipper2
-        var path = new Path64(contour.Select(p => new Point64((long)Math.Round(p.X * Scale), (long)Math.Round(p.Y * Scale))));
-        var paths = new Paths64 { path };
-
-        Paths64 resultPaths = marginMm > 1e-4
-            ? Clipper.InflatePaths(paths, marginMm * Scale, JoinType.Round, EndType.Polygon)
-            : Clipper.Union(paths, FillRule.NonZero);
+        // 5. Apply Clipper2 union/inflate across ALL component paths simultaneously
+        double marginMm = cfg.MarginMm;
+        Paths64 resultPaths;
+        if (marginMm > 1e-4)
+        {
+            var offsetter = new ClipperOffset(miterLimit: 2.0, arcTolerance: Math.Max(0.03, maxDim * 0.0004) * Scale);
+            offsetter.AddPaths(paths, JoinType.Round, EndType.Polygon);
+            resultPaths = new Paths64();
+            offsetter.Execute(marginMm * Scale, resultPaths);
+        }
+        else
+        {
+            resultPaths = Clipper.Union(paths, FillRule.NonZero);
+        }
 
         if (resultPaths.Count == 0)
-            return contour;
+            return paths.Select(p => p.Select(pt => (pt.X / Scale, pt.Y / Scale)).ToList()).ToList();
 
-        var best = resultPaths.OrderByDescending(p => Math.Abs(Clipper.Area(p))).First();
-        if (best.Count < 3)
-            return contour;
+        // Keep outer shells only (Clipper2 positive area = outer shell, negative area = hole)
+        var outerPaths = resultPaths.Where(p => Clipper.Area(p) > 0).ToList();
+        if (outerPaths.Count == 0)
+            outerPaths = resultPaths.ToList();
 
-        var simplified = Clipper.SimplifyPath(best, Math.Max(0.15, maxDim * 0.0025) * Scale, true);
-        if (simplified.Count >= 3)
-            best = simplified;
+        double minPathAreaScaled = minNoiseAreaMm2 * Scale * Scale;
+        var filteredPaths = outerPaths.Where(p => Math.Abs(Clipper.Area(p)) >= minPathAreaScaled).ToList();
+        if (filteredPaths.Count == 0)
+            filteredPaths.Add(outerPaths.OrderByDescending(p => Math.Abs(Clipper.Area(p))).First());
 
-        return best.Select(pt => (pt.X / Scale, pt.Y / Scale)).ToList();
+        double clipperSimpEps = Math.Max(0.04, maxDim * 0.0006) * Scale;
+        var output = new List<List<(double X, double Y)>>(filteredPaths.Count);
+        foreach (var path in filteredPaths)
+        {
+            var finalPath = Clipper.SimplifyPath(path, clipperSimpEps, true);
+            if (finalPath.Count < 3) finalPath = path;
+            if (finalPath.Count >= 3)
+                output.Add(finalPath.Select(pt => (pt.X / Scale, pt.Y / Scale)).ToList());
+        }
+
+        return output.Count > 0 ? output : new() { fallbackRect };
+    }
+
+    private static List<List<int>> ExtractConnectedComponents(bool[] mask, int w, int h)
+    {
+        var labels = new int[w * h];
+        var components = new List<List<int>>();
+        var queue = new Queue<int>();
+
+        for (int i = 0; i < mask.Length; i++)
+        {
+            if (!mask[i] || labels[i] != 0) continue;
+            int compId = components.Count + 1;
+            var cells = new List<int>();
+            labels[i] = compId;
+            queue.Enqueue(i);
+
+            while (queue.Count > 0)
+            {
+                int idx = queue.Dequeue();
+                cells.Add(idx);
+                int x = idx % w;
+                int y = idx / w;
+
+                void Visit(int nIdx)
+                {
+                    if (mask[nIdx] && labels[nIdx] == 0)
+                    {
+                        labels[nIdx] = compId;
+                        queue.Enqueue(nIdx);
+                    }
+                }
+
+                if (x > 0) Visit(idx - 1);
+                if (x + 1 < w) Visit(idx + 1);
+                if (y > 0) Visit(idx - w);
+                if (y + 1 < h) Visit(idx + w);
+            }
+            components.Add(cells);
+        }
+        return components;
     }
 
     private static float[] ComputeSquaredEdt(bool[] seed, int w, int h)
@@ -618,26 +794,73 @@ public static class CutAroundGenerator
         return result;
     }
 
-    private static List<(double X, double Y)> SmoothClosedPolygon(IReadOnlyList<(double X, double Y)> pts, int passes)
+    private static List<(double X, double Y)> SmoothClosedPolygonTaubin(IReadOnlyList<(double X, double Y)> pts, int iterations, double lambda, double mu)
     {
         if (pts.Count < 4) return pts.ToList();
         var cur = pts.ToList();
-        for (int p = 0; p < passes; p++)
+
+        static List<(double X, double Y)> LaplacianStep(List<(double X, double Y)> src, double factor)
         {
-            int n = cur.Count;
+            int n = src.Count;
             var next = new List<(double X, double Y)>(n);
             for (int i = 0; i < n; i++)
             {
-                var prev = cur[(i - 1 + n) % n];
-                var mid = cur[i];
-                var nxt = cur[(i + 1) % n];
-                next.Add((
-                    0.25 * prev.X + 0.5 * mid.X + 0.25 * nxt.X,
-                    0.25 * prev.Y + 0.5 * mid.Y + 0.25 * nxt.Y));
+                var prev = src[(i - 1 + n) % n];
+                var mid = src[i];
+                var nxt = src[(i + 1) % n];
+                double avgX = (prev.X + nxt.X) * 0.5;
+                double avgY = (prev.Y + nxt.Y) * 0.5;
+                next.Add((mid.X + factor * (avgX - mid.X), mid.Y + factor * (avgY - mid.Y)));
             }
-            cur = next;
+            return next;
+        }
+
+        for (int it = 0; it < iterations; it++)
+        {
+            cur = LaplacianStep(cur, lambda);
+            cur = LaplacianStep(cur, mu);
         }
         return cur;
+    }
+
+    private static List<(double X, double Y)> RefineCurvesChaikin(IReadOnlyList<(double X, double Y)> pts, double minTurnDeg)
+    {
+        int n = pts.Count;
+        if (n < 4) return pts.ToList();
+
+        double cosThreshold = Math.Cos(minTurnDeg * Math.PI / 180.0);
+        var result = new List<(double X, double Y)>(n * 2);
+
+        for (int i = 0; i < n; i++)
+        {
+            var prev = pts[(i - 1 + n) % n];
+            var cur = pts[i];
+            var next = pts[(i + 1) % n];
+
+            double v1x = cur.X - prev.X, v1y = cur.Y - prev.Y;
+            double v2x = next.X - cur.X, v2y = next.Y - cur.Y;
+            double len1 = Math.Sqrt(v1x * v1x + v1y * v1y);
+            double len2 = Math.Sqrt(v2x * v2x + v2y * v2y);
+
+            if (len1 < 1e-6 || len2 < 1e-6)
+            {
+                result.Add(cur);
+                continue;
+            }
+
+            double cosAngle = (v1x * v2x + v1y * v2y) / (len1 * len2);
+            if (cosAngle < cosThreshold)
+            {
+                // Gentle corner chamfer (0.22 / 0.78) to round angular bends smoothly
+                result.Add((0.22 * prev.X + 0.78 * cur.X, 0.22 * prev.Y + 0.78 * cur.Y));
+                result.Add((0.78 * cur.X + 0.22 * next.X, 0.78 * cur.Y + 0.22 * next.Y));
+            }
+            else
+            {
+                result.Add(cur);
+            }
+        }
+        return result;
     }
 
     private static List<(double X, double Y)> SimplifyClosedPolygonRdp(IReadOnlyList<(double X, double Y)> pts, double epsilon)

@@ -86,6 +86,7 @@ export class ManualDock {
           <label class="inline-check"><input type="checkbox" id="psAuto" ${po.autoEnhance ? 'checked' : ''} /> Auto</label>
           <label class="inline-check"><input type="checkbox" id="psInvert" ${po.invert ? 'checked' : ''} /> Inverter</label>
           <label class="inline-check"><input type="checkbox" id="psCircle" ${po.circleMask ? 'checked' : ''} /> Círculo</label>
+          <label class="inline-check"><input type="checkbox" id="psAutoTrim" ${po.autoTrimMargins !== false ? 'checked' : ''} /> Recortar margens brancas (Auto-Trim)</label>
         </div>
       </div>
       <div class="form-card">
@@ -104,8 +105,17 @@ export class ManualDock {
           <label>Velocidade (mm/min): <input type="number" id="rcSpeed" value="${cfg.speedMmMin ?? 3500}" /></label>
           <label>Potência Máx (%): <input type="number" id="rcMaxP" value="${cfg.maxPowerPct ?? 45}" /></label>
           <label>Modo Laser:
-            <select id="rcMode"><option value="M4">M4 (Dinâmico)</option><option value="M3">M3 (Constante)</option></select>
+            <select id="rcMode">
+              <option value="M4" ${cfg.laserMode !== 'M3' ? 'selected' : ''}>M4 (Dinâmico)</option>
+              <option value="M3" ${cfg.laserMode === 'M3' ? 'selected' : ''}>M3 (Constante)</option>
+            </select>
           </label>
+          <label>Passadas: <input type="number" min="1" max="20" id="rcPasses" value="${cfg.passes ?? 1}" /></label>
+          <label>Z-Step (mm): <input type="number" step="0.1" min="0" max="10" id="rcZStep" value="${cfg.zStepMm ?? 0}" /></label>
+        </div>
+        <div class="inline-row">
+          <label class="inline-check"><input type="checkbox" id="rcCrossHatch" ${cfg.crossHatch ? 'checked' : ''} /> Cross-Hatch (Baixo Relevo)</label>
+          <label class="inline-check"><input type="checkbox" id="rcAirAssist" ${cfg.airAssist ? 'checked' : ''} /> Air Assist</label>
         </div>
         <button class="btn btn-primary" id="btnApplyRaster">⚡ Gerar Gravação na Mesa</button>
       </div>`;
@@ -125,6 +135,10 @@ export class ManualDock {
         speedMmMin: Number(document.getElementById('rcSpeed').value),
         maxPowerPct: Number(document.getElementById('rcMaxP').value),
         laserMode: document.getElementById('rcMode').value,
+        passes: Number(document.getElementById('rcPasses').value) || 1,
+        zStepMm: Number(document.getElementById('rcZStep').value) || 0,
+        crossHatch: document.getElementById('rcCrossHatch').checked,
+        airAssist: document.getElementById('rcAirAssist').checked,
         photoOptions: {
           brightness: Number(document.getElementById('psBright').value),
           contrast: Number(document.getElementById('psContrast').value),
@@ -132,7 +146,8 @@ export class ManualDock {
           gamma: Number(document.getElementById('psGamma').value),
           autoEnhance: document.getElementById('psAuto').checked,
           invert: document.getElementById('psInvert').checked,
-          circleMask: document.getElementById('psCircle').checked
+          circleMask: document.getElementById('psCircle').checked,
+          autoTrimMargins: document.getElementById('psAutoTrim').checked
         }
       };
       await fetch('/api/cam/raster', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
@@ -205,8 +220,12 @@ export class ManualDock {
           <label>Potência (%): <input type="number" id="caPower" value="${ca.powerPercent ?? 95}" /></label>
           <label>Passadas: <input type="number" id="caPasses" value="${ca.passes ?? 1}" /></label>
           <label>Z-Step (mm): <input type="number" step="0.2" id="caZStep" value="${ca.zStepMm ?? 0}" /></label>
+          <label>Agrupar lacunas até (mm): <input type="number" step="0.5" min="0" max="20" id="caMergeGap" value="${ca.partMergeGapMm ?? 0}" /></label>
         </div>
-        <label class="inline-check"><input type="checkbox" id="caAir" ${ca.airAssist !== false ? 'checked' : ''} /> Air Assist (M8/M9)</label>
+        <div class="inline-row">
+          <label class="inline-check"><input type="checkbox" id="caSeparateParts" ${ca.separateParts !== false ? 'checked' : ''} /> Separar peças individuais</label>
+          <label class="inline-check"><input type="checkbox" id="caAir" ${ca.airAssist !== false ? 'checked' : ''} /> Air Assist (M8/M9)</label>
+        </div>
         <button class="btn btn-primary" id="btnApplyCutAround">Aplicar Corte em Volta</button>
       </div>`;
 
@@ -220,6 +239,8 @@ export class ManualDock {
         passes: Number(document.getElementById('caPasses').value),
         zStepMm: Number(document.getElementById('caZStep').value),
         airAssist: document.getElementById('caAir').checked,
+        separateParts: document.getElementById('caSeparateParts').checked,
+        partMergeGapMm: Number(document.getElementById('caMergeGap').value) || 0,
         laserMode: 'M3'
       };
       await fetch('/api/cam/cutaround', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });

@@ -35,9 +35,14 @@ public static class FramingGenerator
         List<(double X, double Y)> poly;
         if (mode == FramingMode.RubberBand)
         {
-            if (doc.HasCutAround && doc.CutAroundPolygon.Count >= 3)
+            if (doc.HasCutAround && doc.CutAroundPolygons.Count == 1 && doc.CutAroundPolygons[0].Count >= 3)
             {
-                poly = ResampleClosedPolygon(doc.CutAroundPolygon, 48);
+                poly = ResampleClosedPolygon(doc.CutAroundPolygons[0], 48);
+            }
+            else if (doc.HasCutAround && doc.CutAroundPolygons.Count > 1)
+            {
+                var allCutPts = doc.CutAroundPolygons.SelectMany(p => p).ToList();
+                poly = allCutPts.Count >= 3 ? ResampleClosedPolygon(ComputeConvexHull(allCutPts), 48) : BuildBoundingBoxPoly(bounds);
             }
             else
             {

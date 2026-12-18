@@ -204,6 +204,179 @@ public sealed class CamGeneratorsTests
         Assert.False(PointInPolygon(45.0, 45.0, doc.CutAroundPolygon), "Recess (45, 45) should remain outside even with 2mm margin.");
     }
 
+    [Fact]
+    public void RasterGenerator_Vectorize_ShouldHonorSpeed_AndDeepReliefShouldEmitMultiPassCrossHatchAndZStep()
+    {
+        var png = CreateTestImagePng();
+
+        // Vectorize must honor SpeedMmMin instead of overriding with VectorBorderSpeedMmMin (1200)
+        var vecRes = RasterGCodeGenerator.Generate(png, new RasterJobRequest
+        {
+            Tool = RasterToolMode.Vectorize,
+            WidthMm = 40,
+            QualityLinesPerMm = 3,
+            SpeedMmMin = 1850,
+            VectorBorderSpeedMmMin = 1200,
+            MaxPowerPct = 60
+        });
+        Assert.Contains("F1850", vecRes.GCode);
+        Assert.DoesNotContain("F1200", vecRes.GCode);
+
+        // Deep relief ("baixo relevo"): 3 passes, CrossHatch=true, ZStep=0.5, AirAssist=true
+        var reliefRes = RasterGCodeGenerator.Generate(png, new RasterJobRequest
+        {
+            Tool = RasterToolMode.Line2Line,
+            WidthMm = 30,
+            QualityLinesPerMm = 2,
+            SpeedMmMin = 1100,
+            MaxPowerPct = 90,
+            Passes = 3,
+            CrossHatch = true,
+            ZStepMm = 0.5,
+            AirAssist = true
+        });
+        Assert.Contains("M8", reliefRes.GCode);
+        Assert.Contains("M9", reliefRes.GCode);
+        Assert.Contains("G0 Z-0.5", reliefRes.GCode);
+        Assert.Contains("G0 Z-1", reliefRes.GCode);
+        Assert.Contains("G0 Z0", reliefRes.GCode);
+        Assert.Contains("G1 Y", reliefRes.GCode); // Vertical cross-hatch pass 2
+        Assert.Contains("F1100", reliefRes.GCode);
+    }
+
+    [Fact]
+    public void CutAround_Contour_ShouldCutSeparatedPiecesIndividually_AndUniteWhenSeparatePartsFalse()
+    {
+        // Build 4 vertically separated rectangular blocks simulating 4 kanji with clear white gaps
+        var gcodeLines = new List<string> { "G90", "G21", "F3000" };
+        for (int idx = 0; idx < 4; idx++)
+        {
+            double yBase = idx * 24.0;
+            for (double y = yBase; y <= yBase + 14.0; y += 0.5)
+            {
+                gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G0 X10 Y{0:0.##}", y));
+                gcodeLines.Add("M4 S600");
+                gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X26 Y{0:0.##}", y));
+                gcodeLines.Add("M5 S0");
+            }
+        }
+
+        var doc = new GCodeDocument();
+        doc.LoadBaseCommands(GCodeParser.ParseLines(gcodeLines), "FourKanji");
+
+        CutAroundGenerator.ApplyToDocument(doc, new CutAroundConfig
+        {
+            Enabled = true,
+            Shape = CutAroundShape.Contour,
+            MarginMm = 1.5,
+            SeparateParts = true,
+            Passes = 1
+        });
+
+        Assert.True(doc.HasCutAround);
+        Assert.Equal(4, doc.CutAroundPolygons.Count);
+
+        int m3Count = doc.CutAroundCommands.Count(c => c.M == 3);
+        int m5Count = doc.CutAroundCommands.Count(c => c.M == 5);
+        Assert.Equal(4, m3Count);
+        Assert.True(m5Count >= 4);
+
+        // When SeparateParts is false, all 4 blocks must be bridged into a single cut contour
+        CutAroundGenerator.ApplyToDocument(doc, new CutAroundConfig
+        {
+            Enabled = true,
+            Shape = CutAroundShape.Contour,
+            MarginMm = 1.5,
+            SeparateParts = false,
+            Passes = 1
+        });
+
+        Assert.Single(doc.CutAroundPolygons);
+        Assert.Equal(1, doc.CutAroundCommands.Count(c => c.M == 3));
+    }
+
+    [Fact]
+    public void RasterGenerator_AutoTrimAndHeightOnly_ShouldMatchExactPhysicalDimensions()
+    {
+        // Wide 160x80 white canvas with a narrow centered 20x60 dark bar (simulating vertical kanji on a 16:9 image)
+        using var img = new Image<Rgba32>(160, 80, Color.White);
+        for (int y = 10; y < 70; y++)
+            for (int x = 70; x < 90; x++)
+                img[x, y] = new Rgba32(15, 15, 15, 255);
+        using var ms = new MemoryStream();
+        img.SaveAsPng(ms);
+
+        // Request height = 100mm (10cm), width = 0 (proportional)
+        var res = RasterGCodeGenerator.Generate(ms.ToArray(), new RasterJobRequest
+        {
+            Tool = RasterToolMode.Line2Line,
+            WidthMm = 0,
+            HeightMm = 100,
+            QualityLinesPerMm = 2,
+            SpeedMmMin = 2500,
+            MaxPowerPct = 50,
+            PhotoOptions = new PhotoStudioOptions { AutoTrimMargins = true }
+        });
+
+        var doc = new GCodeDocument();
+        doc.LoadFromText(res.GCode, "AutoTrimKanji");
+
+        Assert.InRange(doc.DrawingBounds.Height, 98.5, 101.5);
+        // Trimmed dark bar is ~22x62 (1px pad each side), so width at 100mm height is ~35mm (NOT 200mm and NOT shrunk)
+        Assert.InRange(doc.DrawingBounds.Width, 28.0, 42.0);
+    }
+
+    [Fact]
+    public void RasterGenerator_GrayscaleAndCrossHatch_ShouldNeverBurnAcrossWhiteVoidAfterFaintEdgePixel()
+    {
+        // Pure-white 64x64 image with two separated dark bars and pale anti-aliased edge pixels (lum=249)
+        // bordering the empty middle void — triggers sVal <= maxS/40 if burning/white runs are erroneously merged.
+        using var img = new Image<Rgba32>(64, 64, Color.White);
+        for (int x = 8; x < 56; x++)
+        {
+            for (int y = 6; y <= 14; y++) img[x, y] = new Rgba32(20, 20, 20, 255);
+            img[x, 15] = new Rgba32(249, 249, 249, 255); // faint edge pixel next to white void
+
+            img[x, 49] = new Rgba32(249, 249, 249, 255); // faint edge pixel next to white void
+            for (int y = 50; y <= 58; y++) img[x, y] = new Rgba32(20, 20, 20, 255);
+        }
+        using var ms = new MemoryStream();
+        img.SaveAsPng(ms);
+
+        var res = RasterGCodeGenerator.Generate(ms.ToArray(), new RasterJobRequest
+        {
+            Tool = RasterToolMode.Line2Line,
+            WidthMm = 48,
+            HeightMm = 54,
+            QualityLinesPerMm = 2,
+            SpeedMmMin = 2000,
+            MaxPowerPct = 90,
+            MaxPwm = 1000,
+            Passes = 2,
+            CrossHatch = true,
+            PhotoOptions = new PhotoStudioOptions { AutoTrimMargins = true, WhiteClip = 250 }
+        });
+
+        var doc = new GCodeDocument();
+        doc.LoadFromText(res.GCode, "WhiteVoidTest");
+
+        double midY = doc.DrawingBounds.CenterY;
+        bool crossesVoid = doc.Segments.Any(s =>
+            s.Kind == SegmentKind.Engrave &&
+            Math.Min(s.Y1, s.Y2) <= midY + 5.0 &&
+            Math.Max(s.Y1, s.Y2) >= midY - 5.0);
+        Assert.False(crossesVoid, "No engraving segment may burn across the empty white void.");
+
+        CutAroundGenerator.ApplyToDocument(doc, new CutAroundConfig
+        {
+            Enabled = true,
+            Shape = CutAroundShape.Contour,
+            MarginMm = 0,
+            SeparateParts = true
+        });
+        Assert.Equal(2, doc.CutAroundPolygons.Count);
+    }
+
     private static double SignedArea(IReadOnlyList<(double X, double Y)> poly)
     {
         double area = 0;

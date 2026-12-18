@@ -14,6 +14,7 @@ public sealed class PhotoStudioOptions
     public bool Invert { get; set; } = false;
     public bool AutoEnhance { get; set; } = false;
     public bool CircleMask { get; set; } = false;
+    public bool AutoTrimMargins { get; set; } = true;
     public int RotateDegrees { get; set; } = 0;    // 0, 90, 180, 270
     public bool FlipHorizontal { get; set; } = false;
     public bool FlipVertical { get; set; } = false;
@@ -162,6 +163,40 @@ public static class PhotoStudioProcessor
                 }
             }
         });
+
+        // Trim empty white margins so physical mm/cm dimensions match the actual engraved artwork
+        if (opts.AutoTrimMargins && !opts.CircleMask && !opts.Invert && w > 4 && h > 4)
+        {
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            const byte contentThreshold = 250;
+            gray.ProcessPixelRows(accessor =>
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    var row = accessor.GetRowSpan(y);
+                    for (int x = 0; x < w; x++)
+                    {
+                        if (row[x].PackedValue < contentThreshold)
+                        {
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+            });
+
+            if (maxX >= minX && maxY >= minY)
+            {
+                int cropW = maxX - minX + 1;
+                int cropH = maxY - minY + 1;
+                if (cropW >= 2 && cropH >= 2 && (cropW < w || cropH < h))
+                {
+                    gray.Mutate(ctx => ctx.Crop(new Rectangle(minX, minY, cropW, cropH)));
+                }
+            }
+        }
 
         return gray;
     }

@@ -158,55 +158,87 @@ public sealed class GeminiClient : IGeminiClient
         var model = string.IsNullOrWhiteSpace(settings.ModelId) ? "gemini-3.5-flash-lite" : settings.ModelId.Trim();
         var url = $"{BaseUrl}/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse";
 
-        var payloadObj = BuildRequestPayload(settings, systemInstruction, history, tools);
+        var payloadObj = BuildRequestPayload(settings, systemInstruction, history, tools, includeThinkingConfig: true);
         var json = JsonSerializer.Serialize(payloadObj, JsonOpts);
 
         using var http = CreateHttp(settings.TimeoutSeconds);
-        using var req = new HttpRequestMessage(HttpMethod.Post, url);
-        req.Headers.Add("x-goog-api-key", apiKey);
-        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-        req.Content = new StringContent(json, Encoding.UTF8, "application/json");
-
-        using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        if (!resp.IsSuccessStatusCode)
+        HttpResponseMessage? resp = null;
+        try
         {
-            var errBody = await resp.Content.ReadAsStringAsync(ct);
-            throw new GeminiApiException(ExtractGoogleError(errBody, (int)resp.StatusCode), (int)resp.StatusCode);
+            using (var req = new HttpRequestMessage(HttpMethod.Post, url))
+            {
+                req.Headers.Add("x-goog-api-key", apiKey);
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                req.Content = new StringContent(json, Encoding.UTF8, "application/json");
+                resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            }
+
+            if (resp.StatusCode == System.Net.HttpStatusCode.BadRequest)
+            {
+                var errBody = await resp.Content.ReadAsStringAsync(ct);
+                if (errBody.Contains("thinking", StringComparison.OrdinalIgnoreCase))
+                {
+                    resp.Dispose();
+                    resp = null;
+
+                    var fallbackObj = BuildRequestPayload(settings, systemInstruction, history, tools, includeThinkingConfig: false);
+                    var fallbackJson = JsonSerializer.Serialize(fallbackObj, JsonOpts);
+                    using var retryReq = new HttpRequestMessage(HttpMethod.Post, url);
+                    retryReq.Headers.Add("x-goog-api-key", apiKey);
+                    retryReq.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                    retryReq.Content = new StringContent(fallbackJson, Encoding.UTF8, "application/json");
+                    resp = await http.SendAsync(retryReq, HttpCompletionOption.ResponseHeadersRead, ct);
+                }
+                else
+                {
+                    throw new GeminiApiException(ExtractGoogleError(errBody, (int)resp.StatusCode), (int)resp.StatusCode);
+                }
+            }
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                var errBody = await resp.Content.ReadAsStringAsync(ct);
+                throw new GeminiApiException(ExtractGoogleError(errBody, (int)resp.StatusCode), (int)resp.StatusCode);
+            }
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+
+            var dataBuf = new StringBuilder();
+            while (!ct.IsCancellationRequested)
+            {
+                var line = await reader.ReadLineAsync(ct);
+                if (line == null)
+                {
+                    if (dataBuf.Length > 0)
+                    {
+                        foreach (var ev in ParseSseChunk(dataBuf.ToString()))
+                            yield return ev;
+                        dataBuf.Clear();
+                    }
+                    break;
+                }
+
+                if (line.Length == 0)
+                {
+                    if (dataBuf.Length > 0)
+                    {
+                        foreach (var ev in ParseSseChunk(dataBuf.ToString()))
+                            yield return ev;
+                        dataBuf.Clear();
+                    }
+                    continue;
+                }
+
+                if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                {
+                    dataBuf.AppendLine(line[5..].TrimStart());
+                }
+            }
         }
-
-        await using var stream = await resp.Content.ReadAsStreamAsync(ct);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-
-        var dataBuf = new StringBuilder();
-        while (!ct.IsCancellationRequested)
+        finally
         {
-            var line = await reader.ReadLineAsync(ct);
-            if (line == null)
-            {
-                if (dataBuf.Length > 0)
-                {
-                    foreach (var ev in ParseSseChunk(dataBuf.ToString()))
-                        yield return ev;
-                    dataBuf.Clear();
-                }
-                break;
-            }
-
-            if (line.Length == 0)
-            {
-                if (dataBuf.Length > 0)
-                {
-                    foreach (var ev in ParseSseChunk(dataBuf.ToString()))
-                        yield return ev;
-                    dataBuf.Clear();
-                }
-                continue;
-            }
-
-            if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-            {
-                dataBuf.AppendLine(line[5..].TrimStart());
-            }
+            resp?.Dispose();
         }
 
         yield return new GeminiStreamEvent(GeminiStreamEventKind.Completed);
@@ -221,6 +253,20 @@ public sealed class GeminiClient : IGeminiClient
 
         using var doc = JsonDocument.Parse(trimmed);
         var root = doc.RootElement;
+
+        if (root.TryGetProperty("usageMetadata", out var umEl) && umEl.ValueKind == JsonValueKind.Object)
+        {
+            int prompt = umEl.TryGetProperty("promptTokenCount", out var pEl) && pEl.TryGetInt32(out var pv) ? pv : 0;
+            int output = umEl.TryGetProperty("candidatesTokenCount", out var cEl) && cEl.TryGetInt32(out var cv) ? cv : 0;
+            int thoughts = umEl.TryGetProperty("thoughtsTokenCount", out var tEl) && tEl.TryGetInt32(out var tv) ? tv : 0;
+            int total = umEl.TryGetProperty("totalTokenCount", out var totEl) && totEl.TryGetInt32(out var totv) ? totv : (prompt + output + thoughts);
+            if (prompt > 0 || output > 0 || thoughts > 0 || total > 0)
+            {
+                events.Add(new GeminiStreamEvent(
+                    GeminiStreamEventKind.Usage,
+                    Usage: new GeminiUsageMetadata(prompt, output, thoughts, total)));
+            }
+        }
 
         if (!root.TryGetProperty("candidates", out var candidates) || candidates.ValueKind != JsonValueKind.Array || candidates.GetArrayLength() == 0)
             return events;
@@ -271,7 +317,8 @@ public sealed class GeminiClient : IGeminiClient
         GeminiSettings settings,
         string systemInstruction,
         IReadOnlyList<GeminiChatMessage> history,
-        IReadOnlyList<GeminiToolDefinition> tools)
+        IReadOnlyList<GeminiToolDefinition> tools,
+        bool includeThinkingConfig = true)
     {
         var contents = new List<object>();
 
@@ -340,13 +387,50 @@ public sealed class GeminiClient : IGeminiClient
             });
         }
 
+        var genConfig = new Dictionary<string, object>
+        {
+            ["temperature"] = settings.Temperature
+        };
+
+        if (includeThinkingConfig)
+        {
+            var modelLower = (settings.ModelId ?? string.Empty).ToLowerInvariant();
+            if (modelLower.Contains("2.5"))
+            {
+                int budget = settings.ThinkingLevel switch
+                {
+                    AiThinkingLevel.Off => 0,
+                    AiThinkingLevel.Low => 1024,
+                    AiThinkingLevel.Medium => 4096,
+                    AiThinkingLevel.High => 12288,
+                    _ => 1024
+                };
+                genConfig["thinkingConfig"] = new Dictionary<string, object>
+                {
+                    ["thinkingBudget"] = budget
+                };
+            }
+            else
+            {
+                string levelStr = settings.ThinkingLevel switch
+                {
+                    AiThinkingLevel.Off => "MINIMAL",
+                    AiThinkingLevel.Low => "LOW",
+                    AiThinkingLevel.Medium => "MEDIUM",
+                    AiThinkingLevel.High => "HIGH",
+                    _ => "LOW"
+                };
+                genConfig["thinkingConfig"] = new Dictionary<string, object>
+                {
+                    ["thinkingLevel"] = levelStr
+                };
+            }
+        }
+
         var root = new Dictionary<string, object>
         {
             ["contents"] = contents,
-            ["generationConfig"] = new Dictionary<string, object>
-            {
-                ["temperature"] = settings.Temperature
-            }
+            ["generationConfig"] = genConfig
         };
 
         if (!string.IsNullOrWhiteSpace(systemInstruction))

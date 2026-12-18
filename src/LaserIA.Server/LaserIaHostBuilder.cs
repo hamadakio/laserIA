@@ -48,7 +48,16 @@ public static class LaserIaHostBuilder
         var wwwRoot = customWwwRoot ?? ResolveWwwRoot();
         var fileProvider = new PhysicalFileProvider(wwwRoot);
         app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = fileProvider });
-        app.UseStaticFiles(new StaticFileOptions { FileProvider = fileProvider });
+        app.UseStaticFiles(new StaticFileOptions
+        {
+            FileProvider = fileProvider,
+            OnPrepareResponse = ctx =>
+            {
+                ctx.Context.Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+                ctx.Context.Response.Headers["Pragma"] = "no-cache";
+                ctx.Context.Response.Headers["Expires"] = "0";
+            }
+        });
 
         app.UseWebSockets();
 

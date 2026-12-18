@@ -59,10 +59,18 @@ public static class AiToolRegistry
             ["tool"] = Prop("string", "Line2Line, Dithering, Vectorize ou Centerline."),
             ["dithering"] = Prop("string", "FloydSteinberg, Atkinson, Stucki, JarvisJudiceNinke, Burkes, Sierra ou Bayer4x4."),
             ["quality_lines_mm"] = Prop("number", "Resolução em linhas/mm (1..20, padrão 8)."),
-            ["width_mm"] = Prop("number", "Largura desejada na mesa em mm."),
-            ["height_mm"] = Prop("number", "Altura em mm (0 = proporcional)."),
-            ["offset_x_mm"] = Prop("number", "Posição X inicial na mesa."),
-            ["offset_y_mm"] = Prop("number", "Posição Y inicial na mesa."),
+            ["width_mm"] = Prop("number", "Largura desejada na mesa em mm (1 cm = 10 mm). Se o usuário informar apenas altura, omita ou passe 0."),
+            ["width_cm"] = Prop("number", "Largura desejada em centímetros (alternativa a width_mm; convertido automaticamente ×10 para mm)."),
+            ["height_mm"] = Prop("number", "Altura desejada em mm (0 = proporcional à largura). Se o usuário informar apenas altura, passe somente height_mm/height_cm."),
+            ["height_cm"] = Prop("number", "Altura desejada em centímetros (alternativa a height_mm; convertido automaticamente ×10 para mm)."),
+            ["offset_x_mm"] = Prop("number", "Posição X inicial na mesa em mm."),
+            ["offset_x_cm"] = Prop("number", "Posição X inicial na mesa em cm."),
+            ["offset_y_mm"] = Prop("number", "Posição Y inicial na mesa em mm."),
+            ["offset_y_cm"] = Prop("number", "Posição Y inicial na mesa em cm."),
+            ["passes"] = Prop("integer", "Número de passadas (1 = normal; 2 a 4 = baixo relevo / gravação profunda)."),
+            ["cross_hatch"] = Prop("boolean", "Alternar varredura horizontal e vertical entre passadas para baixo relevo uniforme."),
+            ["z_step_mm"] = Prop("number", "Descida em Z por passada em mm (opcional, 0 = foco fixo)."),
+            ["air_assist"] = Prop("boolean", "Ativar Air Assist (M8/M9) durante a gravação."),
             ["preserve_cut_around"] = Prop("boolean", "Manter corte em volta ativo se houver.")
         }, new[] { "speed_mm_min", "max_power_pct" })),
         Tool("configure_svg_layers", "Atualiza parâmetros das camadas SVG/vetoriais (velocidade, potência, modo Line/Fill, passadas, Z-step, air assist) e regenera o G-code.", Obj(new()
@@ -80,32 +88,44 @@ public static class AiToolRegistry
         {
             ["enabled"] = Prop("boolean", "true para habilitar, false para desabilitar."),
             ["shape"] = Prop("string", "Rectangle, RoundedRectangle, Circle, Ellipse ou Contour."),
-            ["margin_mm"] = Prop("number", "Margem ao redor em mm (0 = justo)."),
+            ["margin_mm"] = Prop("number", "Margem ao redor em mm (0 = justo; 1 cm = 10 mm)."),
+            ["margin_cm"] = Prop("number", "Margem ao redor em centímetros (alternativa a margin_mm)."),
             ["corner_radius_mm"] = Prop("number", "Raio de canto (RoundedRectangle)."),
             ["speed_mm_min"] = Prop("integer", "Velocidade de corte mm/min."),
             ["power_pct"] = Prop("integer", "Potência de corte %."),
             ["passes"] = Prop("integer", "Número de passadas."),
             ["laser_mode"] = Prop("string", "M3 ou M4."),
             ["z_step_mm"] = Prop("number", "Descida Z por passada."),
-            ["air_assist"] = Prop("boolean", "Air assist M8/M9.")
+            ["air_assist"] = Prop("boolean", "Air assist M8/M9."),
+            ["separate_parts"] = Prop("boolean", "Se true (padrão), detecta espaços em branco e corta cada peça/caractere separadamente; se false, une tudo em uma única peça."),
+            ["part_merge_gap_mm"] = Prop("number", "Distância máxima em mm para agrupar traços próximos da mesma peça (ex: 2.0 para agrupar radicais de um kanji mantendo caracteres separados; 0 = automático).")
         }, new[] { "enabled" })),
-        Tool("position_transform_job", "Move, centraliza na mesa, leva à origem (0,0), translada, rotaciona ou redimensiona proporcionalmente o trabalho atual.", Obj(new()
+        Tool("position_transform_job", "Move, centraliza na mesa, leva à origem (0,0), translada, rotaciona ou redimensiona proporcionalmente o trabalho atual (aceita medidas em mm ou cm; 1 cm = 10 mm).", Obj(new()
         {
             ["center_on_bed"] = Prop("boolean", "Centralizar na mesa."),
             ["reset_to_origin"] = Prop("boolean", "Mover para X0 Y0."),
-            ["move_to_x_mm"] = Prop("number", "Posicionar canto inferior esquerdo em X."),
-            ["move_to_y_mm"] = Prop("number", "Posicionar canto inferior esquerdo em Y."),
-            ["translate_dx_mm"] = Prop("number", "Deslocamento relativo X."),
-            ["translate_dy_mm"] = Prop("number", "Deslocamento relativo Y."),
+            ["move_to_x_mm"] = Prop("number", "Posicionar canto inferior esquerdo em X (mm)."),
+            ["move_to_x_cm"] = Prop("number", "Posicionar canto inferior esquerdo em X (cm)."),
+            ["move_to_y_mm"] = Prop("number", "Posicionar canto inferior esquerdo em Y (mm)."),
+            ["move_to_y_cm"] = Prop("number", "Posicionar canto inferior esquerdo em Y (cm)."),
+            ["translate_dx_mm"] = Prop("number", "Deslocamento relativo X (mm)."),
+            ["translate_dy_mm"] = Prop("number", "Deslocamento relativo Y (mm)."),
             ["rotate_deg"] = Prop("number", "Rotação em graus."),
-            ["scale_factor"] = Prop("number", "Fator de escala uniforme (ex: 1.5 ou 0.5).")
+            ["scale_factor"] = Prop("number", "Fator de escala uniforme (ex: 1.5 ou 0.5)."),
+            ["target_width_mm"] = Prop("number", "Redimensionar proporcionalmente para esta largura exata em mm."),
+            ["target_width_cm"] = Prop("number", "Redimensionar proporcionalmente para esta largura exata em cm."),
+            ["target_height_mm"] = Prop("number", "Redimensionar proporcionalmente para esta altura exata em mm."),
+            ["target_height_cm"] = Prop("number", "Redimensionar proporcionalmente para esta altura exata em cm.")
         }, Array.Empty<string>())),
-        Tool("create_quick_shape", "Cria forma vetorial rápida (Rectangle, Circle, Polygon, Star ou Text) com grade opcional N×M.", Obj(new()
+        Tool("create_quick_shape", "Cria forma vetorial rápida (Rectangle, Circle, Polygon, Star ou Text) com grade opcional N×M (1 cm = 10 mm).", Obj(new()
         {
             ["shape"] = Prop("string", "Rectangle, Circle, Polygon, Star ou Text."),
-            ["width_mm"] = Prop("number", "Largura."),
-            ["height_mm"] = Prop("number", "Altura."),
-            ["diameter_mm"] = Prop("number", "Diâmetro (Circle)."),
+            ["width_mm"] = Prop("number", "Largura em mm."),
+            ["width_cm"] = Prop("number", "Largura em cm."),
+            ["height_mm"] = Prop("number", "Altura em mm."),
+            ["height_cm"] = Prop("number", "Altura em cm."),
+            ["diameter_mm"] = Prop("number", "Diâmetro em mm (Circle)."),
+            ["diameter_cm"] = Prop("number", "Diâmetro em cm (Circle)."),
             ["inner_hole_diameter_mm"] = Prop("number", "Diâmetro do furo interno opcional (Circle)."),
             ["radius_mm"] = Prop("number", "Raio (Polygon/Star)."),
             ["sides"] = Prop("integer", "Lados ou pontas."),
@@ -121,8 +141,10 @@ public static class AiToolRegistry
         Tool("create_custom_craft", "Cria peças completas por linguagem natural (chaveiros, tags, plaquinhas, medalhas) com gravação de texto, furo de argola e corte externo em camadas.", Obj(new()
         {
             ["shape"] = Prop("string", "Circle, RoundedRectangle, Rectangle, Hexagon, Heart ou Tag."),
-            ["width_mm"] = Prop("number", "Largura ou diâmetro em mm."),
+            ["width_mm"] = Prop("number", "Largura ou diâmetro em mm (1 cm = 10 mm)."),
+            ["width_cm"] = Prop("number", "Largura ou diâmetro em cm."),
             ["height_mm"] = Prop("number", "Altura em mm."),
+            ["height_cm"] = Prop("number", "Altura em cm."),
             ["text"] = Prop("string", "Texto principal gravado."),
             ["sub_text"] = Prop("string", "Subtexto opcional abaixo."),
             ["include_hole"] = Prop("boolean", "Incluir furo para argola (padrão true)."),

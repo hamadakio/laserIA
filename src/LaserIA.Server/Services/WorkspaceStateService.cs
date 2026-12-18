@@ -78,7 +78,8 @@ public sealed class WorkspaceStateService : IWorkspaceContext
             _imgHeightPx = h;
             _activeVectorText = null;
             _activeVectorName = null;
-            _lastRasterConfig ??= new RasterJobRequest { MaxPwm = Settings.Machine.MaxPwm };
+            // Reset raster config for every newly uploaded image so stale settings never bleed across jobs
+            _lastRasterConfig = new RasterJobRequest { MaxPwm = Settings.Machine.MaxPwm };
         }
 
         if (autoBuildInitialEngraving)
@@ -219,11 +220,14 @@ public sealed class WorkspaceStateService : IWorkspaceContext
         double? moveToX, double? moveToY,
         bool centerOnBed, bool resetToOrigin,
         double? translateDx, double? translateDy,
-        double? rotateDeg, double? scaleFactor)
+        double? rotateDeg, double? scaleFactor,
+        double? targetWidthMm = null, double? targetHeightMm = null)
     {
         lock (_lock)
         {
             if (Document.IsEmpty) return;
+            if (targetWidthMm.HasValue || targetHeightMm.HasValue)
+                Document.ResizeToDimensions(targetWidthMm, targetHeightMm, Settings.Machine.MaxPwm);
             if (scaleFactor.HasValue)
                 Document.ScaleUniform(scaleFactor.Value, Settings.Machine.MaxPwm);
             if (rotateDeg.HasValue && Math.Abs(rotateDeg.Value) > 1e-4)
@@ -306,6 +310,10 @@ internal static class RasterReqExtensions
         OffsetXMm = src.OffsetXMm,
         OffsetYMm = src.OffsetYMm,
         MaxPwm = maxPwm,
+        Passes = src.Passes,
+        ZStepMm = src.ZStepMm,
+        AirAssist = src.AirAssist,
+        CrossHatch = src.CrossHatch,
         PhotoOptions = src.PhotoOptions.Clone()
     };
 }

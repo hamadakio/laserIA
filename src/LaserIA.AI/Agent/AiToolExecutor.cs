@@ -90,7 +90,7 @@ public sealed class AiToolExecutor
                 {
                     var actStr = GetStr(args, "action") ?? "GoOrigin";
                     var act = Enum.TryParse<MachineQuickAction>(actStr, true, out var parsed) ? parsed : MachineQuickAction.GoOrigin;
-                    var p = _safety.CreateMachineAction(_ws, act, GetDouble(args, "dx_mm", 0), GetDouble(args, "dy_mm", 0), GetDouble(args, "dz_mm", 0), GetInt(args, "feed_mm_min", 2000));
+                    var p = _safety.CreateMachineAction(_ws, act, GetLengthMm(args, "dx_mm", 0), GetLengthMm(args, "dy_mm", 0), GetLengthMm(args, "dz_mm", 0), GetInt(args, "feed_mm_min", 2000));
                     return new(OkJson(new { pendingConfirmation = true, actionId = p.Id, p.Title, p.Summary, p.Warnings }), $"Aguardando confirmação: {p.Title}", p);
                 }
                 case "request_job_control":
@@ -153,8 +153,27 @@ public sealed class AiToolExecutor
                 maxY = Math.Round(s.DrawingBounds.MaxY, 2),
                 widthMm = Math.Round(s.DrawingBounds.Width, 2),
                 heightMm = Math.Round(s.DrawingBounds.Height, 2),
+                widthCm = Math.Round(s.DrawingBounds.Width / 10.0, 2),
+                heightCm = Math.Round(s.DrawingBounds.Height / 10.0, 2),
                 estimatedMinutes = Math.Round(s.EstimatedDuration.TotalMinutes, 2),
-                cutAround = s.CutAround
+                cutAround = s.CutAround,
+                cutAroundPolygonCount = _ws.Document.CutAroundPolygons.Count
+            },
+            rasterConfig = s.LastRasterConfig == null ? null : new
+            {
+                tool = s.LastRasterConfig.Tool.ToString(),
+                speedMmMin = s.LastRasterConfig.SpeedMmMin,
+                maxPowerPct = s.LastRasterConfig.MaxPowerPct,
+                minPowerPct = s.LastRasterConfig.MinPowerPct,
+                passes = s.LastRasterConfig.Passes,
+                crossHatch = s.LastRasterConfig.CrossHatch,
+                zStepMm = s.LastRasterConfig.ZStepMm,
+                airAssist = s.LastRasterConfig.AirAssist,
+                qualityLinesPerMm = s.LastRasterConfig.QualityLinesPerMm,
+                laserMode = s.LastRasterConfig.LaserMode,
+                invert = s.LastRasterConfig.PhotoOptions.Invert,
+                widthMm = s.LastRasterConfig.WidthMm,
+                heightMm = s.LastRasterConfig.HeightMm
             },
             camera = new { hasFrame = s.CameraHasFrame, isCalibrated = s.CameraIsCalibrated }
         };
@@ -248,17 +267,53 @@ public sealed class AiToolExecutor
     {
         var snap = _ws.GetSnapshotInfo();
         var prev = snap.LastRasterConfig;
+
+        var reqWidthOpt = GetLengthMmN(args, "width_mm", "width_cm");
+        var reqHeightOpt = GetLengthMmN(args, "height_mm", "height_cm");
+        bool hasWidth = reqWidthOpt.HasValue && reqWidthOpt.Value > 0;
+        bool hasHeight = reqHeightOpt.HasValue && reqHeightOpt.Value > 0;
+
+        double targetWidthMm;
+        double targetHeightMm;
+        if (hasWidth && hasHeight)
+        {
+            targetWidthMm = reqWidthOpt!.Value;
+            targetHeightMm = reqHeightOpt!.Value;
+        }
+        else if (hasHeight)
+        {
+            // Height-only: clear width so aspect ratio is preserved cleanly
+            targetWidthMm = 0.0;
+            targetHeightMm = reqHeightOpt!.Value;
+        }
+        else if (hasWidth)
+        {
+            targetWidthMm = reqWidthOpt!.Value;
+            targetHeightMm = 0.0;
+        }
+        else
+        {
+            targetWidthMm = prev?.WidthMm ?? 80.0;
+            targetHeightMm = prev?.HeightMm ?? 0.0;
+        }
+
         var req = new RasterJobRequest
         {
+            Tool = prev?.Tool ?? RasterToolMode.Line2Line,
+            Dithering = prev?.Dithering ?? DitheringAlgorithm.FloydSteinberg,
             SpeedMmMin = GetInt(args, "speed_mm_min", prev?.SpeedMmMin ?? 3500),
             MaxPowerPct = GetInt(args, "max_power_pct", prev?.MaxPowerPct ?? 45),
             MinPowerPct = GetInt(args, "min_power_pct", prev?.MinPowerPct ?? 0),
             LaserMode = GetStr(args, "laser_mode") ?? prev?.LaserMode ?? "M4",
             QualityLinesPerMm = GetDouble(args, "quality_lines_mm", prev?.QualityLinesPerMm ?? 8.0),
-            WidthMm = GetDouble(args, "width_mm", prev?.WidthMm ?? 80.0),
-            HeightMm = GetDouble(args, "height_mm", 0.0),
-            OffsetXMm = GetDouble(args, "offset_x_mm", prev?.OffsetXMm ?? 0.0),
-            OffsetYMm = GetDouble(args, "offset_y_mm", prev?.OffsetYMm ?? 0.0),
+            WidthMm = targetWidthMm,
+            HeightMm = targetHeightMm,
+            OffsetXMm = GetLengthMm(args, "offset_x_mm", prev?.OffsetXMm ?? 0.0, "offset_x_cm"),
+            OffsetYMm = GetLengthMm(args, "offset_y_mm", prev?.OffsetYMm ?? 0.0, "offset_y_cm"),
+            Passes = Math.Clamp(GetInt(args, "passes", prev?.Passes ?? 1), 1, 20),
+            CrossHatch = GetBool(args, "cross_hatch", prev?.CrossHatch ?? false),
+            ZStepMm = GetLengthMm(args, "z_step_mm", prev?.ZStepMm ?? 0.0),
+            AirAssist = GetBool(args, "air_assist", prev?.AirAssist ?? false),
             MaxPwm = _ws.Settings.Machine.MaxPwm,
             PhotoOptions = (prev?.PhotoOptions ?? new PhotoStudioOptions()).Clone()
         };
@@ -270,8 +325,29 @@ public sealed class AiToolExecutor
 
         bool preserveCut = GetBool(args, "preserve_cut_around", true);
         var res = _ws.BuildImageEngraving(req, preserveCut);
-        return new(OkJson(new { widthMm = res.WidthMm, heightMm = res.HeightMm, lines = res.LineCount, tool = req.Tool.ToString(), speed = req.SpeedMmMin, maxPowerPct = req.MaxPowerPct }),
-            $"Gravação configurada ({res.WidthMm:0.#}x{res.HeightMm:0.#} mm, {req.SpeedMmMin} mm/min, {req.MaxPowerPct}%)");
+        var b = _ws.Document.DrawingBounds;
+        return new(OkJson(new
+            {
+                widthMm = Math.Round(res.WidthMm, 2),
+                heightMm = Math.Round(res.HeightMm, 2),
+                widthCm = Math.Round(res.WidthMm / 10.0, 2),
+                heightCm = Math.Round(res.HeightMm / 10.0, 2),
+                drawingWidthMm = Math.Round(b.Width, 2),
+                drawingHeightMm = Math.Round(b.Height, 2),
+                lines = res.LineCount,
+                tool = req.Tool.ToString(),
+                laserMode = req.LaserMode,
+                speedMmMin = req.SpeedMmMin,
+                maxPowerPct = req.MaxPowerPct,
+                minPowerPct = req.MinPowerPct,
+                passes = req.Passes,
+                crossHatch = req.CrossHatch,
+                zStepMm = req.ZStepMm,
+                airAssist = req.AirAssist,
+                qualityLinesPerMm = req.QualityLinesPerMm,
+                invert = req.PhotoOptions.Invert
+            }),
+            $"Gravação configurada ({res.WidthMm:0.#}x{res.HeightMm:0.#} mm / {res.WidthMm / 10.0:0.##}x{res.HeightMm / 10.0:0.##} cm, {req.Tool}, {req.SpeedMmMin} mm/min, {req.MaxPowerPct}%, {req.Passes}x{(req.CrossHatch ? " CrossHatch" : "")})");
     }
 
     private ToolExecutionOutcome ExecConfigureSvgLayers(Dictionary<string, JsonElement> args)
@@ -315,35 +391,62 @@ public sealed class AiToolExecutor
         var cfg = _ws.Document.CutAroundConfig.Clone();
         cfg.Enabled = true;
         if (Enum.TryParse<CutAroundShape>(GetStr(args, "shape"), true, out var shape)) cfg.Shape = shape;
-        cfg.MarginMm = GetDouble(args, "margin_mm", cfg.MarginMm);
-        cfg.CornerRadiusMm = GetDouble(args, "corner_radius_mm", cfg.CornerRadiusMm);
+        cfg.MarginMm = GetLengthMm(args, "margin_mm", cfg.MarginMm, "margin_cm");
+        cfg.CornerRadiusMm = GetLengthMm(args, "corner_radius_mm", cfg.CornerRadiusMm);
         cfg.SpeedMmMin = GetInt(args, "speed_mm_min", cfg.SpeedMmMin);
         cfg.PowerPercent = GetInt(args, "power_pct", cfg.PowerPercent);
         cfg.Passes = GetInt(args, "passes", cfg.Passes);
         cfg.LaserMode = GetStr(args, "laser_mode") ?? cfg.LaserMode;
-        cfg.ZStepMm = GetDouble(args, "z_step_mm", cfg.ZStepMm);
+        cfg.ZStepMm = GetLengthMm(args, "z_step_mm", cfg.ZStepMm);
         cfg.AirAssist = GetBool(args, "air_assist", cfg.AirAssist);
+        cfg.SeparateParts = GetBool(args, "separate_parts", cfg.SeparateParts);
+        cfg.PartMergeGapMm = GetLengthMm(args, "part_merge_gap_mm", cfg.PartMergeGapMm);
 
         _ws.ApplyCutAround(cfg);
-        return new(OkJson(new { enabled = true, shape = cfg.Shape.ToString(), cfg.MarginMm, cfg.SpeedMmMin, cfg.PowerPercent, cfg.Passes }),
-            $"Corte em volta ({cfg.Shape}, {cfg.SpeedMmMin} mm/min, {cfg.PowerPercent}%, {cfg.Passes}x) aplicado");
+        int polyCount = _ws.Document.CutAroundPolygons.Count;
+        return new(OkJson(new
+            {
+                enabled = true,
+                shape = cfg.Shape.ToString(),
+                polygonCount = polyCount,
+                separateParts = cfg.SeparateParts,
+                partMergeGapMm = cfg.PartMergeGapMm,
+                marginMm = cfg.MarginMm,
+                speedMmMin = cfg.SpeedMmMin,
+                powerPercent = cfg.PowerPercent,
+                passes = cfg.Passes,
+                laserMode = cfg.LaserMode,
+                zStepMm = cfg.ZStepMm,
+                airAssist = cfg.AirAssist
+            }),
+            $"Corte em volta ({cfg.Shape}, {polyCount} peça(s), {cfg.SpeedMmMin} mm/min, {cfg.PowerPercent}%, {cfg.Passes}x) aplicado");
     }
 
     private ToolExecutionOutcome ExecPositionTransform(Dictionary<string, JsonElement> args)
     {
         _ws.PositionOrTransformJob(
-            GetDoubleN(args, "move_to_x_mm"),
-            GetDoubleN(args, "move_to_y_mm"),
+            GetLengthMmN(args, "move_to_x_mm", "move_to_x_cm"),
+            GetLengthMmN(args, "move_to_y_mm", "move_to_y_cm"),
             GetBool(args, "center_on_bed", false),
             GetBool(args, "reset_to_origin", false),
-            GetDoubleN(args, "translate_dx_mm"),
-            GetDoubleN(args, "translate_dy_mm"),
+            GetLengthMmN(args, "translate_dx_mm"),
+            GetLengthMmN(args, "translate_dy_mm"),
             GetDoubleN(args, "rotate_deg"),
-            GetDoubleN(args, "scale_factor"));
+            GetDoubleN(args, "scale_factor"),
+            GetLengthMmN(args, "target_width_mm", "target_width_cm"),
+            GetLengthMmN(args, "target_height_mm", "target_height_cm"));
 
         var b = _ws.Document.DrawingBounds;
-        return new(OkJson(new { minX = Math.Round(b.MinX, 2), minY = Math.Round(b.MinY, 2), widthMm = Math.Round(b.Width, 2), heightMm = Math.Round(b.Height, 2) }),
-            $"Trabalho posicionado em X{b.MinX:0.#} Y{b.MinY:0.#} ({b.Width:0.#}x{b.Height:0.#} mm)");
+        return new(OkJson(new
+            {
+                minX = Math.Round(b.MinX, 2),
+                minY = Math.Round(b.MinY, 2),
+                widthMm = Math.Round(b.Width, 2),
+                heightMm = Math.Round(b.Height, 2),
+                widthCm = Math.Round(b.Width / 10.0, 2),
+                heightCm = Math.Round(b.Height / 10.0, 2)
+            }),
+            $"Trabalho posicionado em X{b.MinX:0.#} Y{b.MinY:0.#} ({b.Width:0.#}x{b.Height:0.#} mm / {b.Width / 10.0:0.##}x{b.Height / 10.0:0.##} cm)");
     }
 
     private ToolExecutionOutcome ExecQuickShape(Dictionary<string, JsonElement> args)
@@ -351,14 +454,14 @@ public sealed class AiToolExecutor
         var req = new QuickShapeRequest
         {
             Shape = Enum.TryParse<QuickShapeKind>(GetStr(args, "shape"), true, out var sk) ? sk : QuickShapeKind.Rectangle,
-            WidthMm = GetDouble(args, "width_mm", 50),
-            HeightMm = GetDouble(args, "height_mm", 30),
-            DiameterMm = GetDouble(args, "diameter_mm", 40),
-            InnerHoleDiameterMm = GetDouble(args, "inner_hole_diameter_mm", 0),
-            RadiusMm = GetDouble(args, "radius_mm", 25),
+            WidthMm = GetLengthMm(args, "width_mm", 50, "width_cm"),
+            HeightMm = GetLengthMm(args, "height_mm", 30, "height_cm"),
+            DiameterMm = GetLengthMm(args, "diameter_mm", 40, "diameter_cm"),
+            InnerHoleDiameterMm = GetLengthMm(args, "inner_hole_diameter_mm", 0),
+            RadiusMm = GetLengthMm(args, "radius_mm", 25),
             Sides = GetInt(args, "sides", 6),
             Text = GetStr(args, "text") ?? "LASERIA",
-            TextHeightMm = GetDouble(args, "text_height_mm", 10),
+            TextHeightMm = GetLengthMm(args, "text_height_mm", 10),
             GridCols = GetInt(args, "grid_cols", 1),
             GridRows = GetInt(args, "grid_rows", 1),
             SpeedMmMin = GetInt(args, "speed_mm_min", 600),
@@ -378,12 +481,12 @@ public sealed class AiToolExecutor
         var req = new ParametricCraftRequest
         {
             Shape = Enum.TryParse<CraftOutlineShape>(GetStr(args, "shape"), true, out var sh) ? sh : CraftOutlineShape.Circle,
-            WidthMm = GetDouble(args, "width_mm", 45),
-            HeightMm = GetDouble(args, "height_mm", 45),
+            WidthMm = GetLengthMm(args, "width_mm", 45, "width_cm"),
+            HeightMm = GetLengthMm(args, "height_mm", 45, "height_cm"),
             Text = GetStr(args, "text") ?? "LASERIA",
             SubText = GetStr(args, "sub_text"),
             IncludeKeyringHole = GetBool(args, "include_hole", true),
-            HoleDiameterMm = GetDouble(args, "hole_diameter_mm", 4.0),
+            HoleDiameterMm = GetLengthMm(args, "hole_diameter_mm", 4.0),
             IncludeInnerBorder = GetBool(args, "include_inner_border", false),
             EngraveSpeedMmMin = GetInt(args, "engrave_speed", 3000),
             EngravePowerPct = GetInt(args, "engrave_power_pct", 40),
@@ -407,14 +510,14 @@ public sealed class AiToolExecutor
         var req = new KeychainJigRequest
         {
             Shape = Enum.TryParse<JigShape>(GetStr(args, "shape"), true, out var js) ? js : JigShape.Circle,
-            DiameterMm = GetDouble(args, "diameter_mm", 40),
-            WidthMm = GetDouble(args, "width_mm", 40),
-            HeightMm = GetDouble(args, "height_mm", 30),
+            DiameterMm = GetLengthMm(args, "diameter_mm", 40, "diameter_cm"),
+            WidthMm = GetLengthMm(args, "width_mm", 40, "width_cm"),
+            HeightMm = GetLengthMm(args, "height_mm", 30, "height_cm"),
             GridCols = GetInt(args, "cols", 2),
             GridRows = GetInt(args, "rows", 2),
-            SpacingXMm = GetDouble(args, "spacing_mm", 5),
-            SpacingYMm = GetDouble(args, "spacing_mm", 5),
-            HoleDiameterMm = GetDouble(args, "hole_diameter_mm", 4.0),
+            SpacingXMm = GetLengthMm(args, "spacing_mm", 5),
+            SpacingYMm = GetLengthMm(args, "spacing_mm", 5),
+            HoleDiameterMm = GetLengthMm(args, "hole_diameter_mm", 4.0),
             MaxPwm = _ws.Settings.Machine.MaxPwm
         };
         var gcode = KeychainJigGenerator.GenerateGCode(req);
@@ -466,8 +569,8 @@ public sealed class AiToolExecutor
         double orig101 = settings.TryGetValue(101, out var v) ? v : 80.0;
         var res = RotaryCalculator.Calculate(
             mech,
-            GetDouble(args, "object_diameter_mm", 75),
-            GetDouble(args, "roller_diameter_mm", 20),
+            GetLengthMm(args, "object_diameter_mm", 75, "object_diameter_cm"),
+            GetLengthMm(args, "roller_diameter_mm", 20, "roller_diameter_cm"),
             GetDouble(args, "motor_steps_per_rev", 3200),
             GetDouble(args, "gear_ratio", 1.0),
             orig101);
@@ -513,15 +616,123 @@ public sealed class AiToolExecutor
     private static bool Has(Dictionary<string, JsonElement> d, string k) => d.ContainsKey(k) && d[k].ValueKind != JsonValueKind.Null;
     private static string? GetStr(Dictionary<string, JsonElement> d, string k) =>
         d.TryGetValue(k, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
-    private static int GetInt(Dictionary<string, JsonElement> d, string k, int def) =>
-        d.TryGetValue(k, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var v) ? v :
-        d.TryGetValue(k, out var el2) && el2.ValueKind == JsonValueKind.Number && el2.TryGetDouble(out var dv) ? (int)Math.Round(dv) : def;
-    private static int? GetIntN(Dictionary<string, JsonElement> d, string k) =>
-        d.TryGetValue(k, out var el) && el.ValueKind == JsonValueKind.Number ? (int)Math.Round(el.GetDouble()) : null;
-    private static double GetDouble(Dictionary<string, JsonElement> d, string k, double def) =>
-        d.TryGetValue(k, out var el) && el.ValueKind == JsonValueKind.Number ? el.GetDouble() : def;
-    private static double? GetDoubleN(Dictionary<string, JsonElement> d, string k) =>
-        d.TryGetValue(k, out var el) && el.ValueKind == JsonValueKind.Number ? el.GetDouble() : null;
-    private static bool GetBool(Dictionary<string, JsonElement> d, string k, bool def) =>
-        d.TryGetValue(k, out var el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False ? el.GetBoolean() : def;
+    private static int GetInt(Dictionary<string, JsonElement> d, string k, int def)
+    {
+        if (!d.TryGetValue(k, out var el)) return def;
+        if (el.ValueKind == JsonValueKind.Number)
+            return el.TryGetInt32(out var v) ? v : (el.TryGetDouble(out var dv) ? (int)Math.Round(dv) : def);
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            var s = el.GetString()?.Trim();
+            if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sv)) return sv;
+            if (double.TryParse(s?.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var sdv)) return (int)Math.Round(sdv);
+        }
+        return def;
+    }
+    private static int? GetIntN(Dictionary<string, JsonElement> d, string k)
+    {
+        if (!d.TryGetValue(k, out var el)) return null;
+        if (el.ValueKind == JsonValueKind.Number) return (int)Math.Round(el.GetDouble());
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            var s = el.GetString()?.Trim();
+            if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sv)) return sv;
+            if (double.TryParse(s?.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var sdv)) return (int)Math.Round(sdv);
+        }
+        return null;
+    }
+    private static double GetDouble(Dictionary<string, JsonElement> d, string k, double def)
+    {
+        if (!d.TryGetValue(k, out var el)) return def;
+        if (el.ValueKind == JsonValueKind.Number) return el.GetDouble();
+        if (el.ValueKind == JsonValueKind.String &&
+            double.TryParse(el.GetString()?.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var dv))
+            return dv;
+        return def;
+    }
+    private static double? GetDoubleN(Dictionary<string, JsonElement> d, string k)
+    {
+        if (!d.TryGetValue(k, out var el)) return null;
+        if (el.ValueKind == JsonValueKind.Number) return el.GetDouble();
+        if (el.ValueKind == JsonValueKind.String &&
+            double.TryParse(el.GetString()?.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var dv))
+            return dv;
+        return null;
+    }
+    public static double? ParseLengthToMm(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var m = System.Text.RegularExpressions.Regex.Match(
+            raw.Trim(),
+            @"^\s*(?<val>[-+]?\d+(?:[.,]\d+)?)\s*(?<unit>mm|mil[ií]metros?|cm|cent[ií]metros?|m|metros?|pol|polegadas?|in|inch|inches|"")?\s*$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!m.Success) return null;
+
+        var numStr = m.Groups["val"].Value.Replace(',', '.');
+        if (!double.TryParse(numStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
+            return null;
+
+        var unit = m.Groups["unit"].Value.ToLowerInvariant();
+        double mult = unit switch
+        {
+            "cm" or "centimetro" or "centimetros" or "centímetro" or "centímetros" => 10.0,
+            "m" or "metro" or "metros" => 1000.0,
+            "in" or "inch" or "inches" or "pol" or "polegada" or "polegadas" or "\"" => 25.4,
+            _ => 1.0
+        };
+        return val * mult;
+    }
+
+    private static double GetLengthMm(Dictionary<string, JsonElement> d, string mmKey, double def, string? cmKey = null) =>
+        GetLengthMmN(d, mmKey, cmKey) ?? def;
+
+    private static double? GetLengthMmN(Dictionary<string, JsonElement> d, string mmKey, string? cmKey = null)
+    {
+        if (d.TryGetValue(mmKey, out var el) && el.ValueKind != JsonValueKind.Null)
+        {
+            if (el.ValueKind == JsonValueKind.Number) return el.GetDouble();
+            if (el.ValueKind == JsonValueKind.String)
+            {
+                var parsed = ParseLengthToMm(el.GetString());
+                if (parsed.HasValue) return parsed.Value;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(cmKey) && d.TryGetValue(cmKey, out var cel) && cel.ValueKind != JsonValueKind.Null)
+        {
+            if (cel.ValueKind == JsonValueKind.Number) return cel.GetDouble() * 10.0;
+            if (cel.ValueKind == JsonValueKind.String)
+            {
+                var s = cel.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(s))
+                {
+                    bool hasUnit = System.Text.RegularExpressions.Regex.IsMatch(s, @"[a-zA-Z""]");
+                    if (hasUnit)
+                    {
+                        var parsed = ParseLengthToMm(s);
+                        if (parsed.HasValue) return parsed.Value;
+                    }
+                    else if (double.TryParse(s.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var cv))
+                    {
+                        return cv * 10.0;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static bool GetBool(Dictionary<string, JsonElement> d, string k, bool def)
+    {
+        if (!d.TryGetValue(k, out var el)) return def;
+        if (el.ValueKind is JsonValueKind.True or JsonValueKind.False) return el.GetBoolean();
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            var s = el.GetString()?.Trim().ToLowerInvariant();
+            if (s is "true" or "1" or "sim" or "yes") return true;
+            if (s is "false" or "0" or "nao" or "não" or "no") return false;
+        }
+        return def;
+    }
 }

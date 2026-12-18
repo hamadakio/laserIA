@@ -53,7 +53,14 @@ public partial class MainWindow : Window
             };
 
             WebView.CoreWebView2.Settings.IsStatusBarEnabled = false;
-            WebView.CoreWebView2.Navigate($"http://127.0.0.1:{settings.ServerPort}/");
+            try
+            {
+                await WebView.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache);
+            }
+            catch
+            {
+            }
+            WebView.CoreWebView2.Navigate($"http://127.0.0.1:{settings.ServerPort}/?v={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}");
         }
         catch (Exception ex)
         {

@@ -23,6 +23,10 @@ public sealed class RasterJobRequest
     public double OffsetXMm { get; set; } = 0.0;
     public double OffsetYMm { get; set; } = 0.0;
     public int MaxPwm { get; set; } = 1000;
+    public int Passes { get; set; } = 1;
+    public double ZStepMm { get; set; } = 0.0;
+    public bool AirAssist { get; set; } = false;
+    public bool CrossHatch { get; set; } = false;
     public PhotoStudioOptions PhotoOptions { get; set; } = new();
 }
 
@@ -47,8 +51,23 @@ public static class RasterGCodeGenerator
 
         using var gray = PhotoStudioProcessor.ProcessToGrayscale(imageBytes, req.PhotoOptions);
         double aspect = gray.Height / (double)Math.Max(1, gray.Width);
-        double targetW = Math.Clamp(req.WidthMm > 0 ? req.WidthMm : 80.0, 2.0, 2000.0);
-        double targetH = req.HeightMm > 0 ? Math.Clamp(req.HeightMm, 2.0, 2000.0) : Math.Round(targetW * aspect, 2);
+        double targetW;
+        double targetH;
+        if (req.WidthMm > 0 && req.HeightMm > 0)
+        {
+            targetW = Math.Clamp(req.WidthMm, 2.0, 2000.0);
+            targetH = Math.Clamp(req.HeightMm, 2.0, 2000.0);
+        }
+        else if (req.HeightMm > 0)
+        {
+            targetH = Math.Clamp(req.HeightMm, 2.0, 2000.0);
+            targetW = Math.Clamp(Math.Round(targetH / Math.Max(1e-4, aspect), 2), 2.0, 2000.0);
+        }
+        else
+        {
+            targetW = Math.Clamp(req.WidthMm > 0 ? req.WidthMm : 80.0, 2.0, 2000.0);
+            targetH = Math.Clamp(Math.Round(targetW * aspect, 2), 2.0, 2000.0);
+        }
 
         int pxW = Math.Clamp((int)Math.Round(targetW * quality), 8, 4000);
         int pxH = Math.Clamp((int)Math.Round(targetH * quality), 8, 4000);
@@ -64,35 +83,67 @@ public static class RasterGCodeGenerator
 
         int minS = (int)Math.Round((minPct / 100.0) * maxPwm);
         int maxS = (int)Math.Round((maxPct / 100.0) * maxPwm);
+        int passes = Math.Clamp(req.Passes, 1, 20);
+        double zStep = double.IsNaN(req.ZStepMm) || double.IsInfinity(req.ZStepMm) ? 0.0 : Math.Clamp(req.ZStepMm, 0.0, 10.0);
 
         var sb = new StringBuilder();
         sb.AppendLine("; === LaserIA Raster CAM ===");
-        sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "; Modo: {0} | Dim: {1:0.##}x{2:0.##} mm | Qual: {3:0.#} L/mm", req.Tool, targetW, targetH, quality));
+        sb.AppendLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "; Modo: {0} | Dim: {1:0.##}x{2:0.##} mm | Qual: {3:0.#} L/mm | Vel: {4} mm/min | Passes: {5}{6}",
+            req.Tool, targetW, targetH, quality, speed, passes, req.CrossHatch ? " (CrossHatch)" : string.Empty));
         sb.AppendLine("G90");
         sb.AppendLine("G21");
+        if (req.AirAssist) sb.AppendLine("M8");
         sb.AppendLine($"{laserMode} S0");
 
+        // Precompute traced vectors or dithering grid once across all passes
+        List<List<(double X, double Y)>>? vectorLoops = null;
+        bool[,]? ditherBits = null;
         if (req.Tool == RasterToolMode.Vectorize)
-        {
-            var loops = PotraceTracer.TraceContours(gray, 128, 0.7);
-            EmitPolylines(sb, loops, pxW, pxH, targetW, targetH, req.OffsetXMm, req.OffsetYMm, req.VectorBorderSpeedMmMin, maxS, laserMode);
-        }
+            vectorLoops = PotraceTracer.TraceContours(gray, 128, 0.7);
         else if (req.Tool == RasterToolMode.Centerline)
-        {
-            var chains = CenterlineTracer.TraceCenterlines(gray, 128);
-            EmitPolylines(sb, chains, pxW, pxH, targetW, targetH, req.OffsetXMm, req.OffsetYMm, req.VectorBorderSpeedMmMin, maxS, laserMode);
-        }
+            vectorLoops = CenterlineTracer.TraceCenterlines(gray, 128);
         else if (req.Tool == RasterToolMode.Dithering)
+            ditherBits = DitheringEngine.Apply(gray, req.Dithering);
+
+        double curZ = 0.0;
+        for (int pass = 1; pass <= passes; pass++)
         {
-            var bits = DitheringEngine.Apply(gray, req.Dithering);
-            EmitDitheredScanlines(sb, bits, pxW, pxH, targetW, targetH, req.OffsetXMm, req.OffsetYMm, speed, maxS, laserMode);
-        }
-        else
-        {
-            EmitGrayscaleScanlines(sb, gray, targetW, targetH, req.OffsetXMm, req.OffsetYMm, speed, minS, maxS, laserMode);
+            if (passes > 1)
+                sb.AppendLine($"; --- Passada {pass}/{passes} ---");
+
+            if (pass > 1 && zStep > 0)
+            {
+                curZ += zStep;
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "G0 Z-{0:0.###}", curZ));
+            }
+
+            bool verticalPass = req.CrossHatch && (pass % 2 == 0);
+            if (req.Tool is RasterToolMode.Vectorize or RasterToolMode.Centerline)
+            {
+                EmitPolylines(sb, vectorLoops!, pxW, pxH, targetW, targetH, req.OffsetXMm, req.OffsetYMm, speed, maxS, laserMode);
+            }
+            else if (req.Tool == RasterToolMode.Dithering)
+            {
+                if (verticalPass)
+                    EmitDitheredVerticalScanlines(sb, ditherBits!, pxW, pxH, targetW, targetH, req.OffsetXMm, req.OffsetYMm, speed, maxS, laserMode);
+                else
+                    EmitDitheredScanlines(sb, ditherBits!, pxW, pxH, targetW, targetH, req.OffsetXMm, req.OffsetYMm, speed, maxS, laserMode);
+            }
+            else
+            {
+                if (verticalPass)
+                    EmitGrayscaleVerticalScanlines(sb, gray, targetW, targetH, req.OffsetXMm, req.OffsetYMm, speed, minS, maxS, laserMode);
+                else
+                    EmitGrayscaleScanlines(sb, gray, targetW, targetH, req.OffsetXMm, req.OffsetYMm, speed, minS, maxS, laserMode);
+            }
         }
 
         sb.AppendLine("M5 S0");
+        if (zStep > 0 && curZ > 0)
+            sb.AppendLine("G0 Z0");
+        if (req.AirAssist) sb.AppendLine("M9");
         var gcode = sb.ToString();
         int lineCount = gcode.Count(c => c == '\n') + 1;
         return new RasterBuildResult(gcode, targetW, targetH, lineCount);
@@ -229,7 +280,7 @@ public static class RasterGCodeGenerator
                     int nextS = nextLum >= whiteThreshold
                         ? 0
                         : minS + (int)Math.Round(((255 - nextLum) / 255.0) * (maxS - minS));
-                    if (Math.Abs(nextS - sVal) > Math.Max(4, maxS / 40))
+                    if ((nextS == 0) != (sVal == 0) || Math.Abs(nextS - sVal) > Math.Max(4, maxS / 40))
                         break;
                     x += dir;
                 }
@@ -244,6 +295,121 @@ public static class RasterGCodeGenerator
                     double segEndX = offX + (leftToRight ? x * stepX : (x + 1) * stepX);
                     sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.###} S{1}", segEndX, sVal));
                 }
+            }
+        }
+    }
+
+    private static void EmitDitheredVerticalScanlines(
+        StringBuilder sb,
+        bool[,] bits,
+        int w, int h,
+        double targetW, double targetH,
+        double offX, double offY,
+        int speed, int maxS, string laserMode)
+    {
+        double stepX = targetW / w;
+        double stepY = targetH / h;
+        sb.AppendLine($"F{speed}");
+
+        for (int colIdx = 0; colIdx < w; colIdx++)
+        {
+            double xMm = offX + (colIdx + 0.5) * stepX;
+            bool bottomToTop = (colIdx & 1) == 0;
+
+            int row = bottomToTop ? 0 : h - 1;
+            int dir = bottomToTop ? 1 : -1;
+
+            while (row >= 0 && row < h)
+            {
+                int imgY = h - 1 - row;
+                if (!bits[imgY, colIdx]) { row += dir; continue; }
+
+                int startRow = row;
+                while (row >= 0 && row < h && bits[h - 1 - row, colIdx])
+                    row += dir;
+                int endRow = row;
+
+                double y1 = offY + (bottomToTop ? startRow * stepY : (startRow + 1) * stepY);
+                double y2 = offY + (bottomToTop ? endRow * stepY : (endRow + 1) * stepY);
+
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "G0 X{0:0.###} Y{1:0.###} S0", xMm, y1));
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 Y{0:0.###} S{1}", y2, maxS));
+            }
+        }
+    }
+
+    private static void EmitGrayscaleVerticalScanlines(
+        StringBuilder sb,
+        Image<L8> gray,
+        double targetW, double targetH,
+        double offX, double offY,
+        int speed, int minS, int maxS, string laserMode)
+    {
+        int w = gray.Width;
+        int h = gray.Height;
+        double stepX = targetW / w;
+        double stepY = targetH / h;
+
+        var pixels = new byte[h, w];
+        gray.ProcessPixelRows(accessor =>
+        {
+            for (int y = 0; y < h; y++)
+            {
+                var row = accessor.GetRowSpan(y);
+                for (int x = 0; x < w; x++)
+                    pixels[y, x] = row[x].PackedValue;
+            }
+        });
+
+        sb.AppendLine($"F{speed}");
+        const int whiteThreshold = 250;
+
+        for (int colIdx = 0; colIdx < w; colIdx++)
+        {
+            double xMm = offX + (colIdx + 0.5) * stepX;
+            bool bottomToTop = (colIdx & 1) == 0;
+
+            int firstBurn = -1, lastBurn = -1;
+            for (int rowIdx = 0; rowIdx < h; rowIdx++)
+            {
+                if (pixels[h - 1 - rowIdx, colIdx] < whiteThreshold)
+                {
+                    if (firstBurn < 0) firstBurn = rowIdx;
+                    lastBurn = rowIdx;
+                }
+            }
+            if (firstBurn < 0) continue;
+
+            int row = bottomToTop ? firstBurn : lastBurn;
+            int endBound = bottomToTop ? lastBurn + 1 : firstBurn - 1;
+            int dir = bottomToTop ? 1 : -1;
+
+            double startMm = offY + (bottomToTop ? firstBurn * stepY : (lastBurn + 1) * stepY);
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "G0 X{0:0.###} Y{1:0.###} S0", xMm, startMm));
+
+            while (row != endBound)
+            {
+                byte lum = pixels[h - 1 - row, colIdx];
+                int sVal = lum >= whiteThreshold
+                    ? 0
+                    : minS + (int)Math.Round(((255 - lum) / 255.0) * (maxS - minS));
+
+                while (row != endBound)
+                {
+                    byte nextLum = pixels[h - 1 - row, colIdx];
+                    int nextS = nextLum >= whiteThreshold
+                        ? 0
+                        : minS + (int)Math.Round(((255 - nextLum) / 255.0) * (maxS - minS));
+                    if ((nextS == 0) != (sVal == 0) || Math.Abs(nextS - sVal) > Math.Max(4, maxS / 40))
+                        break;
+                    row += dir;
+                }
+
+                double segEndY = offY + (bottomToTop ? row * stepY : (row + 1) * stepY);
+                if (sVal == 0)
+                    sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "G0 Y{0:0.###} S0", segEndY));
+                else
+                    sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 Y{0:0.###} S{1}", segEndY, sVal));
             }
         }
     }
