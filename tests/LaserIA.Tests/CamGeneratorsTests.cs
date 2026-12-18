@@ -82,6 +82,11 @@ public sealed class CamGeneratorsTests
         var framing = FramingGenerator.GenerateFramingGCode(doc, FramingMode.RubberBand, 2000, 999, 1000, 1);
         Assert.Contains("M3 S50", framing); // Clamped safely to <= 5% of 1000 = 50
 
+        // Circle CutAround + RubberBand framing must follow the CutAroundPolygon closely
+        CutAroundGenerator.ApplyToDocument(doc, new CutAroundConfig { Enabled = true, Shape = CutAroundShape.Circle, MarginMm = 1.0 });
+        var circleFraming = FramingGenerator.GenerateFramingGCode(doc, FramingMode.RubberBand, 2000, 10, 1000, 1);
+        Assert.True(circleFraming.Split('\n').Length > 50);
+
         var jig = KeychainJigGenerator.GenerateGCode(new KeychainJigRequest { GridCols = 2, GridRows = 2 });
         Assert.Contains("G1", jig);
 

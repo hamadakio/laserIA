@@ -80,4 +80,31 @@ public sealed class GCodeDocumentTests
         Assert.False(doc.HasCutAround);
         Assert.Equal(40.0, doc.DrawingBounds.Width, 1);
     }
+
+    [Fact]
+    public void CircularCutAround_ShouldMatchExactDiameter_AndBeIdempotent()
+    {
+        var circlePts = QuickShapesGenerator.BuildCircle(50, 50, 20, 72);
+        var sb = new System.Text.StringBuilder("G90\nG21\nF3000\n");
+        QuickShapesGenerator.EmitLoop(sb, circlePts, 3000, 400, "M4");
+
+        var doc = new GCodeDocument();
+        doc.LoadFromText(sb.ToString(), "LogoCircular");
+        Assert.Equal(40.0, doc.EngravingBounds.Width, 0.2);
+
+        CutAroundGenerator.ApplyToDocument(doc, new CutAroundConfig
+        {
+            Enabled = true,
+            Shape = CutAroundShape.Circle,
+            MarginMm = 0.0
+        });
+        Assert.InRange(doc.DrawingBounds.Width, 39.8, 40.3);
+        Assert.InRange(doc.DrawingBounds.Height, 39.8, 40.3);
+
+        // Re-apply with 2mm margin twice -> must stay 44mm, never grow cumulatively
+        CutAroundGenerator.ApplyToDocument(doc, new CutAroundConfig { Enabled = true, Shape = CutAroundShape.Circle, MarginMm = 2.0 });
+        CutAroundGenerator.ApplyToDocument(doc, new CutAroundConfig { Enabled = true, Shape = CutAroundShape.Circle, MarginMm = 2.0 });
+        Assert.Equal(40.0, doc.EngravingBounds.Width, 0.2);
+        Assert.InRange(doc.DrawingBounds.Width, 43.7, 44.3);
+    }
 }

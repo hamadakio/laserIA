@@ -70,6 +70,7 @@ public sealed class GCodeDocument
     public IReadOnlyList<GCodeCommand> Commands => _combinedCommands;
     public IReadOnlyList<RenderSegment> Segments => _segments;
 
+    public BoundingBox EngravingBounds { get; private set; } = BoundingBox.Empty;
     public BoundingBox DrawingBounds { get; private set; } = BoundingBox.Empty;
     public BoundingBox TotalBounds { get; private set; } = BoundingBox.Empty;
     public TimeSpan EstimatedDuration { get; private set; } = TimeSpan.Zero;
@@ -142,6 +143,7 @@ public sealed class GCodeDocument
         _segments.Clear();
         CutAroundConfig = new CutAroundConfig();
         CutAroundPolygon = Array.Empty<(double, double)>();
+        EngravingBounds = BoundingBox.Empty;
         DrawingBounds = BoundingBox.Empty;
         TotalBounds = BoundingBox.Empty;
         EstimatedDuration = TimeSpan.Zero;
@@ -233,12 +235,18 @@ public sealed class GCodeDocument
         RebuildCombinedAndAnalyze(maxPwm);
     }
 
-    public IReadOnlyList<(double X, double Y)> GetBurningPointsSample(int maxPoints = 15000)
+    public IReadOnlyList<(double X, double Y)> GetEngravingBurningPointsSample(int maxPoints = 15000) =>
+        SampleBurningPoints(onlyEngraving: true, maxPoints);
+
+    public IReadOnlyList<(double X, double Y)> GetBurningPointsSample(int maxPoints = 15000) =>
+        SampleBurningPoints(onlyEngraving: false, maxPoints);
+
+    private IReadOnlyList<(double X, double Y)> SampleBurningPoints(bool onlyEngraving, int maxPoints)
     {
         var pts = new List<(double X, double Y)>();
         foreach (var seg in _segments)
         {
-            if (seg.Kind is SegmentKind.Engrave or SegmentKind.Cut)
+            if (onlyEngraving ? seg.Kind == SegmentKind.Engrave : seg.Kind is SegmentKind.Engrave or SegmentKind.Cut)
             {
                 pts.Add((seg.X1, seg.Y1));
                 pts.Add((seg.X2, seg.Y2));
@@ -276,6 +284,11 @@ public sealed class GCodeDocument
         bool laserM3 = false, laserM4 = false;
         double currentS = 0;
         double currentF = 1000;
+
+        double eMinX = double.MaxValue, eMaxX = double.MinValue;
+        double eMinY = double.MaxValue, eMaxY = double.MinValue;
+        double eMinZ = double.MaxValue, eMaxZ = double.MinValue;
+        bool hasEngraving = false;
 
         double dMinX = double.MaxValue, dMaxX = double.MinValue;
         double dMinY = double.MaxValue, dMaxY = double.MinValue;
@@ -336,6 +349,8 @@ public sealed class GCodeDocument
                     {
                         var dist = Math.Sqrt((ax - px) * (ax - px) + (ay - py) * (ay - py));
                         _segments.Add(new RenderSegment(px, py, curZ, ax, ay, nextZ, power01, segKind, cmd.LayerId, cmd.ColorHex));
+                        if (segKind == SegmentKind.Engrave)
+                            ExpandBox(px, py, curZ, ax, ay, nextZ, ref eMinX, ref eMaxX, ref eMinY, ref eMaxY, ref eMinZ, ref eMaxZ, ref hasEngraving);
                         AccumulateBoundsAndMetrics(px, py, curZ, ax, ay, nextZ, dist, isBurning, currentF,
                             ref dMinX, ref dMaxX, ref dMinY, ref dMaxY, ref dMinZ, ref dMaxZ, ref hasDrawing,
                             ref tMinX, ref tMaxX, ref tMinY, ref tMaxY, ref tMinZ, ref tMaxZ, ref hasTotal,
@@ -347,6 +362,8 @@ public sealed class GCodeDocument
                 {
                     var dist = Math.Sqrt(Math.Pow(nextX - curX, 2) + Math.Pow(nextY - curY, 2) + Math.Pow(nextZ - curZ, 2));
                     _segments.Add(new RenderSegment(curX, curY, curZ, nextX, nextY, nextZ, power01, segKind, cmd.LayerId, cmd.ColorHex));
+                    if (segKind == SegmentKind.Engrave)
+                        ExpandBox(curX, curY, curZ, nextX, nextY, nextZ, ref eMinX, ref eMaxX, ref eMinY, ref eMaxY, ref eMinZ, ref eMaxZ, ref hasEngraving);
                     AccumulateBoundsAndMetrics(curX, curY, curZ, nextX, nextY, nextZ, dist, isBurning, modalG == 0 ? Math.Max(currentF, 3000) : currentF,
                         ref dMinX, ref dMaxX, ref dMinY, ref dMaxY, ref dMinZ, ref dMaxZ, ref hasDrawing,
                         ref tMinX, ref tMaxX, ref tMinY, ref tMaxY, ref tMinZ, ref tMaxZ, ref hasTotal,
@@ -363,6 +380,11 @@ public sealed class GCodeDocument
             ? new BoundingBox(dMinX, dMaxX, dMinY, dMaxY, dMinZ, dMaxZ, true)
             : BoundingBox.Empty;
 
+        if (hasEngraving)
+            EngravingBounds = new BoundingBox(eMinX, eMaxX, eMinY, eMaxY, eMinZ, eMaxZ, true);
+        else
+            EngravingBounds = BoundingBox.Empty;
+
         TotalBounds = hasTotal
             ? new BoundingBox(tMinX, tMaxX, tMinY, tMaxY, tMinZ, tMaxZ, true)
             : BoundingBox.Empty;
@@ -370,6 +392,20 @@ public sealed class GCodeDocument
         TotalLaserDistanceMm = laserDist;
         TotalTravelDistanceMm = travelDist;
         EstimatedDuration = TimeSpan.FromMinutes(totalMinutes * 1.12); // +12% accel overhead estimate
+    }
+
+    private static void ExpandBox(
+        double x1, double y1, double z1,
+        double x2, double y2, double z2,
+        ref double minX, ref double maxX, ref double minY, ref double maxY, ref double minZ, ref double maxZ, ref bool hasAny)
+    {
+        minX = Math.Min(minX, Math.Min(x1, x2));
+        maxX = Math.Max(maxX, Math.Max(x1, x2));
+        minY = Math.Min(minY, Math.Min(y1, y2));
+        maxY = Math.Max(maxY, Math.Max(y1, y2));
+        minZ = Math.Min(minZ, Math.Min(z1, z2));
+        maxZ = Math.Max(maxZ, Math.Max(z1, z2));
+        hasAny = true;
     }
 
     private static void AccumulateBoundsAndMetrics(

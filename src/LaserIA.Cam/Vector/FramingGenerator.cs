@@ -33,8 +33,15 @@ public static class FramingGenerator
         List<(double X, double Y)> poly;
         if (mode == FramingMode.RubberBand)
         {
-            var pts = doc.GetBurningPointsSample(8000);
-            poly = pts.Count >= 3 ? ComputeConvexHull(pts) : BuildBoundingBoxPoly(bounds);
+            if (doc.HasCutAround && doc.CutAroundPolygon.Count >= 3)
+            {
+                poly = doc.CutAroundPolygon.ToList();
+            }
+            else
+            {
+                var pts = doc.GetBurningPointsSample(12000);
+                poly = pts.Count >= 3 ? ComputeConvexHull(pts) : BuildBoundingBoxPoly(bounds);
+            }
         }
         else
         {

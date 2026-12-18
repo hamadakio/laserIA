@@ -265,7 +265,23 @@ public static class ApiRoutes
                 }
                 case "framing":
                 {
+                    var autoMode = ws.Document.HasCutAround &&
+                        ws.Document.CutAroundConfig.Shape is CutAroundShape.Circle or CutAroundShape.Ellipse or CutAroundShape.Contour
+                        ? FramingMode.RubberBand
+                        : FramingMode.BoundingBox;
+                    var f = FramingGenerator.GenerateFramingGCode(ws.Document, autoMode, ws.Settings.Machine.DefaultFramingSpeed, ws.Settings.Machine.DefaultFramingPowerS, ws.Settings.Machine.MaxPwm, 1);
+                    await ws.Machine.SendImmediateCommandAsync(f);
+                    break;
+                }
+                case "framing-box":
+                {
                     var f = FramingGenerator.GenerateFramingGCode(ws.Document, FramingMode.BoundingBox, ws.Settings.Machine.DefaultFramingSpeed, ws.Settings.Machine.DefaultFramingPowerS, ws.Settings.Machine.MaxPwm, 1);
+                    await ws.Machine.SendImmediateCommandAsync(f);
+                    break;
+                }
+                case "framing-contour":
+                {
+                    var f = FramingGenerator.GenerateFramingGCode(ws.Document, FramingMode.RubberBand, ws.Settings.Machine.DefaultFramingSpeed, ws.Settings.Machine.DefaultFramingPowerS, ws.Settings.Machine.MaxPwm, 1);
                     await ws.Machine.SendImmediateCommandAsync(f);
                     break;
                 }

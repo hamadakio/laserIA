@@ -33,6 +33,7 @@ class LaserIaApp {
     document.getElementById('btnRotate90').onclick = () => this.transformJob({ rotateDeg: 90 });
 
     document.getElementById('btnQuickFraming').onclick = () => fetch('/api/machine/action/framing', { method: 'POST' });
+    document.getElementById('btnContourFraming').onclick = () => fetch('/api/machine/action/framing-contour', { method: 'POST' });
     document.getElementById('btnQuickStart').onclick = () => {
       this.canvas2d.clearTrail();
       fetch('/api/machine/action/start', { method: 'POST' });
@@ -138,7 +139,7 @@ class LaserIaApp {
     const meta = document.getElementById('jobMetaLabel');
     if (s?.hasJob && s.drawingBounds?.isValid) {
       const b = s.drawingBounds;
-      meta.textContent = `${s.jobName} • ${b.width.toFixed(1)}×${b.height.toFixed(1)}mm @ X${b.minX.toFixed(1)} Y${b.minY.toFixed(1)} • ${s.lineCount} linhas${s.cutAround?.enabled ? ' • +CutAround' : ''}`;
+      meta.textContent = `${s.jobName} • ${b.width.toFixed(1)}×${b.height.toFixed(1)}mm @ X${b.minX.toFixed(1)} Y${b.minY.toFixed(1)} • ${s.lineCount} linhas${s.cutAround?.enabled ? ` • +CutAround (${s.cutAround.marginMm}mm)` : ''}`;
     } else {
       meta.textContent = 'Mesa vazia — arraste foto, SVG, DXF ou G-code, ou peça à IA →';
     }
