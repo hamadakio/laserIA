@@ -186,10 +186,13 @@ public static class ApiRoutes
         });
 
         // ==================== MACHINE & FIRMWARE ====================
-        app.MapGet("/api/machine/ports", () => Results.Ok(new
+        app.MapGet("/api/machine/ports", (AppSettings settings) => Results.Ok(new
         {
             ports = SerialTransport.ListAvailablePorts(),
-            firmwares = Enum.GetNames<FirmwareKind>()
+            firmwares = Enum.GetNames<FirmwareKind>(),
+            lastPort = settings.LastConnectionPort,
+            lastBaud = settings.LastBaudRate,
+            defaultFirmware = settings.Machine.Firmware.ToString()
         }));
 
         app.MapGet("/api/machine/status", (MachineController mc) => Results.Ok(new
@@ -204,20 +207,27 @@ public static class ApiRoutes
 
         app.MapPost("/api/machine/connect", async (ConnectRequestDto dto, MachineController mc, AppSettings settings) =>
         {
-            IMachineTransport transport = dto.Mode?.ToLowerInvariant() switch
+            try
             {
-                "serial" => new SerialTransport(dto.PortOrHost ?? "COM3", dto.BaudRate > 0 ? dto.BaudRate : 115200),
-                "telnet" => new TelnetTransport(dto.PortOrHost ?? "192.168.4.1", dto.Port > 0 ? dto.Port : 23),
-                "websocket" or "esp8266" => new Esp8266WebSocketTransport(dto.PortOrHost ?? "192.168.4.1"),
-                _ => new VirtualGrblEmulatorTransport()
-            };
+                IMachineTransport transport = dto.Mode?.ToLowerInvariant() switch
+                {
+                    "serial" => new SerialTransport(dto.PortOrHost ?? "COM3", dto.BaudRate > 0 ? dto.BaudRate : 115200),
+                    "telnet" => new TelnetTransport(dto.PortOrHost ?? "192.168.4.1", dto.Port > 0 ? dto.Port : 23),
+                    "websocket" or "esp8266" => new Esp8266WebSocketTransport(dto.PortOrHost ?? "192.168.4.1"),
+                    _ => new VirtualGrblEmulatorTransport()
+                };
 
-            var fw = Enum.TryParse<FirmwareKind>(dto.Firmware, true, out var parsedFw) ? parsedFw : settings.Machine.Firmware;
-            await mc.ConnectAsync(transport, fw);
-            settings.LastConnectionPort = dto.PortOrHost ?? "EMULATOR";
-            if (dto.BaudRate > 0) settings.LastBaudRate = dto.BaudRate;
-            settings.Save();
-            return Results.Ok(new { ok = true, transport = mc.ActiveTransportName });
+                var fw = Enum.TryParse<FirmwareKind>(dto.Firmware, true, out var parsedFw) ? parsedFw : settings.Machine.Firmware;
+                await mc.ConnectAsync(transport, fw);
+                settings.LastConnectionPort = dto.PortOrHost ?? "EMULATOR";
+                if (dto.BaudRate > 0) settings.LastBaudRate = dto.BaudRate;
+                settings.Save();
+                return Results.Ok(new { ok = true, transport = mc.ActiveTransportName });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { ok = false, error = ex.Message });
+            }
         });
 
         app.MapPost("/api/machine/disconnect", async (MachineController mc) =>

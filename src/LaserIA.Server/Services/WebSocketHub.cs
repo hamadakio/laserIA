@@ -17,7 +17,25 @@ public sealed class WebSocketHub
         WorkspaceStateService workspace,
         CameraStateService camera)
     {
-        machine.TelemetryUpdated += t => _ = BroadcastAsync("telemetry", t);
+        machine.TelemetryUpdated += t => _ = BroadcastAsync("telemetry", new
+        {
+            t.IsConnected,
+            t.State,
+            t.RawState,
+            t.WorkX,
+            t.WorkY,
+            t.WorkZ,
+            t.MachineX,
+            t.MachineY,
+            t.MachineZ,
+            t.FeedRate,
+            t.SpindlePower,
+            t.FeedOverridePct,
+            t.RapidOverridePct,
+            t.PowerOverridePct,
+            t.AlarmMessage,
+            transport = machine.ActiveTransportName
+        });
         machine.JobProgressUpdated += p => _ = BroadcastAsync("progress", p);
         machine.ConsoleLineLogged += line => _ = BroadcastAsync("console", new { line });
         workspace.WorkspaceChanged += () => _ = BroadcastAsync("workspace_updated", new { timestamp = DateTime.UtcNow });

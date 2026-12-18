@@ -16,12 +16,13 @@
         <span class="brand-sub">AI-First CNC Studio</span>
       </div>
 
-      <div class="machine-pill" id="machinePill">
+      <button class="machine-pill clickable" id="machinePill" type="button" title="Clique para gerenciar conexão, porta e status do laser">
         <span class="dot offline" id="connDot"></span>
-        <span id="connLabel">Desconectado</span>
+        <span id="connLabel" class="conn-state">Desconectado</span>
+        <span id="connPortLabel" class="port-badge mono">Sem porta</span>
         <span class="sep">•</span>
         <span id="coordsLabel" class="mono">X:0.0 Y:0.0 Z:0.0</span>
-      </div>
+      </button>
 
       <div class="job-progress-pill hidden" id="jobProgressPill">
         <div class="progress-bar-bg"><div class="progress-bar-fill" id="jobProgressBar"></div></div>
@@ -30,7 +31,8 @@
       </div>
 
       <div class="topbar-actions">
-        <button class="btn btn-ghost" id="btnQuickEmulator" title="Conectar ao Emulador GRBL Virtual">🧪 Emulador</button>
+        <button class="btn btn-emerald" id="btnOpenConnectModal" title="Conectar / Desconectar Máquina Laser (USB, Wi-Fi ou Emulador)">🔌 Conectar Laser</button>
+        <button class="btn btn-ghost" id="btnQuickEmulator" title="Conexão rápida ao Emulador GRBL Virtual">🧪 Emulador</button>
         <button class="btn btn-ghost" id="btnOpenCameraModal" title="Conectar Câmera do Celular via QR Code">📷 Câmera QR</button>
         <button class="btn btn-ghost" id="btnOpenSettingsModal" title="Configurar Gemini API e Máquina">⚙ API & Máquina</button>
         <button class="btn btn-danger" id="btnEmergencyStop" title="PARADA DE EMERGÊNCIA (ESC)">🛑 STOP</button>
@@ -223,6 +225,83 @@
         <img id="qrCodeImg" alt="QR Code Câmera" class="qr-img" />
         <div class="mono url-box" id="cameraUrlBox">Carregando...</div>
         <small class="muted">Após abrir no celular, toque em "Iniciar Câmera" para enviar a visão da mesa para o canvas e para o Gemini.</small>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: MACHINE CONNECTION -->
+  <div class="modal hidden" id="connectModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🔌 Conexão da Máquina Laser</h3>
+        <button class="btn btn-xs btn-ghost" data-close-modal="connectModal">✕</button>
+      </div>
+      <div class="modal-body form-grid">
+        <div class="status-banner offline" id="connectModalStatusBanner">
+          <div>
+            <strong id="cmBannerTitle">Desconectado</strong>
+            <div class="muted" id="cmBannerSub">Nenhuma máquina conectada no momento.</div>
+          </div>
+          <button class="btn btn-xs btn-danger hidden" id="btnModalDisconnect">Desconectar</button>
+        </div>
+
+        <div class="two-col">
+          <label>Tipo de Conexão:
+            <select id="cmMode">
+              <option value="serial">USB Serial (Cabo / Porta COM)</option>
+              <option value="telnet">Wi-Fi Telnet (TCP)</option>
+              <option value="esp8266">Wi-Fi ESP8266 / FluidNC (WebSocket)</option>
+              <option value="emulator">Emulador GRBL 1.1 Virtual</option>
+            </select>
+          </label>
+          <label>Firmware:
+            <select id="cmFirmware">
+              <option value="Grbl">GRBL / grblHAL / FluidNC</option>
+              <option value="Marlin">Marlin</option>
+              <option value="Smoothie">Smoothieware</option>
+              <option value="VigoWork">VigoWork</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="cmSerialGroup" class="form-card">
+          <div class="inline-row" style="justify-content:space-between">
+            <strong>Porta USB / Serial</strong>
+            <button class="btn btn-xs btn-ghost" id="btnRefreshComPorts">↻ Atualizar Portas</button>
+          </div>
+          <div class="two-col">
+            <label>Porta COM:
+              <select id="cmComPort"></select>
+            </label>
+            <label>Baud Rate:
+              <select id="cmBaudRate">
+                <option value="115200">115200 (Padrão GRBL)</option>
+                <option value="250000">250000</option>
+                <option value="57600">57600</option>
+                <option value="9600">9600</option>
+              </select>
+            </label>
+          </div>
+          <small id="cmSerialHint" class="muted"></small>
+        </div>
+
+        <div id="cmWifiGroup" class="form-card hidden">
+          <div class="inline-row" style="justify-content:space-between">
+            <strong>Conexão Wi-Fi</strong>
+            <button class="btn btn-xs btn-ghost" id="btnModalWifiScan">🔍 Escanear Rede</button>
+          </div>
+          <div class="two-col">
+            <label>IP ou Host:<input type="text" id="cmWifiHost" placeholder="192.168.4.1" /></label>
+            <label>Porta TCP/WS:<input type="number" id="cmWifiPort" value="23" /></label>
+          </div>
+          <div id="cmWifiList" class="muted" style="font-size:11px"></div>
+        </div>
+
+        <small id="connectModalMsg" class="muted"></small>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close-modal="connectModal">Fechar</button>
+        <button class="btn btn-emerald" id="btnModalConnect">🔌 Conectar Máquina</button>
       </div>
     </div>
   </div>

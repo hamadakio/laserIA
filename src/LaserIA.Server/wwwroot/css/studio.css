@@ -34,8 +34,13 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--bg-0); color
 .brand-name { font-weight: 700; font-size: 15px; letter-spacing: 0.3px; }
 .brand-sub { font-size: 11px; color: var(--accent); background: rgba(56,189,248,0.12); padding: 2px 7px; border-radius: 999px; }
 
-.machine-pill { display: flex; align-items: center; gap: 8px; background: var(--bg-2); border: 1px solid var(--border); padding: 5px 12px; border-radius: 999px; font-size: 12px; }
-.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.machine-pill { display: flex; align-items: center; gap: 8px; background: var(--bg-2); border: 1px solid var(--border); color: var(--text-0); padding: 5px 12px; border-radius: 999px; font-size: 12px; }
+.machine-pill.clickable { cursor: pointer; transition: 0.15s; }
+.machine-pill.clickable:hover { border-color: var(--accent); background: #263449; }
+.conn-state { font-weight: 600; }
+.port-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: rgba(148,163,184,0.14); color: var(--text-1); border: 1px solid var(--border); }
+.port-badge.active { background: rgba(16,185,129,0.16); color: #6ee7b7; border-color: rgba(16,185,129,0.4); }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .dot.online { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
 .dot.run { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
 .dot.alarm { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
@@ -58,6 +63,12 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--bg-0); color
 .btn-primary { background: linear-gradient(135deg, #0284c7, #4f46e5); border-color: transparent; color: white; font-weight: 600; }
 .btn-primary:hover { filter: brightness(1.1); }
 .btn-emerald { background: #059669; border-color: transparent; color: white; font-weight: 600; }
+.btn-connected { background: rgba(16,185,129,0.16); border-color: rgba(16,185,129,0.55); color: #6ee7b7; font-weight: 600; }
+.btn-connected:hover { background: rgba(16,185,129,0.26); }
+.status-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-2); }
+.status-banner.online { border-color: rgba(16,185,129,0.55); background: rgba(16,185,129,0.12); }
+.status-banner.online strong { color: #6ee7b7; }
+.status-banner.offline strong { color: var(--text-1); }
 .btn-amber { background: #d97706; border-color: transparent; color: white; font-weight: 600; }
 .btn-danger { background: #dc2626; border-color: transparent; color: white; font-weight: 700; }
 .btn-danger:hover { background: #b91c1c; }
