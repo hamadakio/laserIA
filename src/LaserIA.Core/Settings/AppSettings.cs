@@ -117,9 +117,22 @@ public sealed class CameraCalibrationSettings
     public double OverlayOpacity { get; set; } = 0.45;
 }
 
+public sealed class QuickPromptItem
+{
+    public string Id { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Prompt { get; set; } = string.Empty;
+    public string Icon { get; set; } = "sparkles";
+}
+
 public sealed class AppSettings
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
+
+    private static readonly HashSet<string> ValidIcons = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "tag", "cut", "camera", "grid", "sparkles", "bolt", "ruler", "star", "flame"
+    };
 
     public int ServerPort { get; set; } = 5078;
     public string LastConnectionPort { get; set; } = "EMULATOR";
@@ -127,6 +140,39 @@ public sealed class AppSettings
     public MachineProfile Machine { get; set; } = new();
     public GeminiSettings Gemini { get; set; } = new();
     public CameraCalibrationSettings CameraCalibration { get; set; } = new();
+    public List<QuickPromptItem> QuickPrompts { get; set; } = CreateDefaultQuickPrompts();
+
+    public static List<QuickPromptItem> CreateDefaultQuickPrompts() => new()
+    {
+        new()
+        {
+            Id = "keychain",
+            Title = "Criar chaveiro",
+            Prompt = "Crie um chaveiro redondo de 45mm com o texto Akio e furo de 4mm para MDF 3mm",
+            Icon = "tag"
+        },
+        new()
+        {
+            Id = "engrave-cut-mdf",
+            Title = "Gravar + Cortar MDF",
+            Prompt = "Prepare esta imagem para gravar em MDF 3mm com 8 cm centralizada e corte contorno separado em volta com margem 0mm incluindo cortes internos",
+            Icon = "cut"
+        },
+        new()
+        {
+            Id = "analyze-bed",
+            Title = "Analisar mesa",
+            Prompt = "Olhe a mesa pela câmera e me diga onde posicionar a peça",
+            Icon = "camera"
+        },
+        new()
+        {
+            Id = "test-matrix",
+            Title = "Matriz teste",
+            Prompt = "Gere uma matriz de teste de velocidade e potência para calibrar MDF 3mm",
+            Icon = "grid"
+        }
+    };
 
     public void ValidateAndClamp()
     {
@@ -138,6 +184,26 @@ public sealed class AppSettings
         Machine.ValidateAndClamp();
         Gemini.ValidateAndClamp();
         CameraCalibration.OverlayOpacity = Math.Clamp(CameraCalibration.OverlayOpacity, 0.0, 1.0);
+
+        if (QuickPrompts == null)
+        {
+            QuickPrompts = CreateDefaultQuickPrompts();
+        }
+        else
+        {
+            for (int i = 0; i < QuickPrompts.Count; i++)
+            {
+                var q = QuickPrompts[i] ?? new QuickPromptItem();
+                if (string.IsNullOrWhiteSpace(q.Id))
+                    q.Id = Guid.NewGuid().ToString("N")[..8];
+                q.Title = (q.Title ?? string.Empty).Trim();
+                q.Prompt = (q.Prompt ?? string.Empty).Trim();
+                q.Icon = !string.IsNullOrWhiteSpace(q.Icon) && ValidIcons.Contains(q.Icon.Trim())
+                    ? q.Icon.Trim().ToLowerInvariant()
+                    : "sparkles";
+                QuickPrompts[i] = q;
+            }
+        }
     }
 
     public static string GetDefaultPath()

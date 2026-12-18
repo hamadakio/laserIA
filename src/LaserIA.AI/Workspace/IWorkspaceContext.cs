@@ -46,7 +46,8 @@ public interface IWorkspaceContext
         bool centerOnBed, bool resetToOrigin,
         double? translateDx, double? translateDy,
         double? rotateDeg, double? scaleFactor,
-        double? targetWidthMm = null, double? targetHeightMm = null);
+        double? targetWidthMm = null, double? targetHeightMm = null,
+        bool keepAspectRatio = true);
     void LoadGeneratedGCode(string gcode, string jobName);
     void LoadGeneratedCommands(IEnumerable<GCodeCommand> commands, string jobName);
     void ClearWorkspace();

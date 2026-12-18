@@ -267,6 +267,12 @@ public sealed class AiToolExecutor
     {
         var snap = _ws.GetSnapshotInfo();
         var prev = snap.LastRasterConfig;
+        var currentBounds = _ws.Document.EngravingBounds.IsValid ? _ws.Document.EngravingBounds : _ws.Document.DrawingBounds;
+
+        var selectedTool = prev?.Tool ?? RasterToolMode.Line2Line;
+        if (Enum.TryParse<RasterToolMode>(GetStr(args, "tool"), true, out var parsedTool))
+            selectedTool = parsedTool;
+        bool isVectorTool = selectedTool is RasterToolMode.Vectorize or RasterToolMode.Centerline;
 
         var reqWidthOpt = GetLengthMmN(args, "width_mm", "width_cm");
         var reqHeightOpt = GetLengthMmN(args, "height_mm", "height_cm");
@@ -291,39 +297,55 @@ public sealed class AiToolExecutor
             targetWidthMm = reqWidthOpt!.Value;
             targetHeightMm = 0.0;
         }
+        else if (currentBounds.IsValid)
+        {
+            // Preserve the user's current placed size on the bed
+            targetWidthMm = currentBounds.Width;
+            targetHeightMm = currentBounds.Height;
+        }
         else
         {
             targetWidthMm = prev?.WidthMm ?? 80.0;
             targetHeightMm = prev?.HeightMm ?? 0.0;
         }
 
+        double offsetX = GetLengthMmN(args, "offset_x_mm", "offset_x_cm")
+                         ?? (currentBounds.IsValid ? currentBounds.MinX : (prev?.OffsetXMm ?? 0.0));
+        double offsetY = GetLengthMmN(args, "offset_y_mm", "offset_y_cm")
+                         ?? (currentBounds.IsValid ? currentBounds.MinY : (prev?.OffsetYMm ?? 0.0));
+
+        // For Vectorize/Centerline cut-only workflows, default to 1 pass and do not preserve redundant CutAround
+        int defaultPasses = isVectorTool ? 1 : (prev?.Passes ?? 1);
+        int passes = Math.Clamp(GetInt(args, "passes", defaultPasses), 1, 20);
+        bool defaultPreserveCut = !isVectorTool;
+        bool preserveCut = Has(args, "preserve_cut_around")
+            ? GetBool(args, "preserve_cut_around", defaultPreserveCut)
+            : defaultPreserveCut;
+
         var req = new RasterJobRequest
         {
-            Tool = prev?.Tool ?? RasterToolMode.Line2Line,
+            Tool = selectedTool,
             Dithering = prev?.Dithering ?? DitheringAlgorithm.FloydSteinberg,
-            SpeedMmMin = GetInt(args, "speed_mm_min", prev?.SpeedMmMin ?? 3500),
-            MaxPowerPct = GetInt(args, "max_power_pct", prev?.MaxPowerPct ?? 45),
+            SpeedMmMin = GetInt(args, "speed_mm_min", isVectorTool ? 150 : (prev?.SpeedMmMin ?? 3500)),
+            MaxPowerPct = GetInt(args, "max_power_pct", isVectorTool ? 98 : (prev?.MaxPowerPct ?? 45)),
             MinPowerPct = GetInt(args, "min_power_pct", prev?.MinPowerPct ?? 0),
-            LaserMode = GetStr(args, "laser_mode") ?? prev?.LaserMode ?? "M4",
+            LaserMode = GetStr(args, "laser_mode") ?? (isVectorTool ? "M3" : (prev?.LaserMode ?? "M4")),
             QualityLinesPerMm = GetDouble(args, "quality_lines_mm", prev?.QualityLinesPerMm ?? 8.0),
             WidthMm = targetWidthMm,
             HeightMm = targetHeightMm,
-            OffsetXMm = GetLengthMm(args, "offset_x_mm", prev?.OffsetXMm ?? 0.0, "offset_x_cm"),
-            OffsetYMm = GetLengthMm(args, "offset_y_mm", prev?.OffsetYMm ?? 0.0, "offset_y_cm"),
-            Passes = Math.Clamp(GetInt(args, "passes", prev?.Passes ?? 1), 1, 20),
-            CrossHatch = GetBool(args, "cross_hatch", prev?.CrossHatch ?? false),
+            OffsetXMm = offsetX,
+            OffsetYMm = offsetY,
+            Passes = passes,
+            CrossHatch = isVectorTool ? false : GetBool(args, "cross_hatch", prev?.CrossHatch ?? false),
             ZStepMm = GetLengthMm(args, "z_step_mm", prev?.ZStepMm ?? 0.0),
-            AirAssist = GetBool(args, "air_assist", prev?.AirAssist ?? false),
+            AirAssist = GetBool(args, "air_assist", isVectorTool || (prev?.AirAssist ?? false)),
             MaxPwm = _ws.Settings.Machine.MaxPwm,
             PhotoOptions = (prev?.PhotoOptions ?? new PhotoStudioOptions()).Clone()
         };
 
-        if (Enum.TryParse<RasterToolMode>(GetStr(args, "tool"), true, out var tool))
-            req.Tool = tool;
         if (Enum.TryParse<DitheringAlgorithm>(GetStr(args, "dithering"), true, out var dith))
             req.Dithering = dith;
 
-        bool preserveCut = GetBool(args, "preserve_cut_around", true);
         var res = _ws.BuildImageEngraving(req, preserveCut);
         var b = _ws.Document.DrawingBounds;
         return new(OkJson(new
@@ -334,6 +356,8 @@ public sealed class AiToolExecutor
                 heightCm = Math.Round(res.HeightMm / 10.0, 2),
                 drawingWidthMm = Math.Round(b.Width, 2),
                 drawingHeightMm = Math.Round(b.Height, 2),
+                minX = Math.Round(b.MinX, 2),
+                minY = Math.Round(b.MinY, 2),
                 lines = res.LineCount,
                 tool = req.Tool.ToString(),
                 laserMode = req.LaserMode,
@@ -345,9 +369,10 @@ public sealed class AiToolExecutor
                 zStepMm = req.ZStepMm,
                 airAssist = req.AirAssist,
                 qualityLinesPerMm = req.QualityLinesPerMm,
-                invert = req.PhotoOptions.Invert
+                invert = req.PhotoOptions.Invert,
+                cutAroundPreserved = _ws.Document.HasCutAround
             }),
-            $"Gravação configurada ({res.WidthMm:0.#}x{res.HeightMm:0.#} mm / {res.WidthMm / 10.0:0.##}x{res.HeightMm / 10.0:0.##} cm, {req.Tool}, {req.SpeedMmMin} mm/min, {req.MaxPowerPct}%, {req.Passes}x{(req.CrossHatch ? " CrossHatch" : "")})");
+            $"{(isVectorTool ? "Corte vetorial" : "Gravação")} configurado ({b.Width:0.#}x{b.Height:0.#} mm / {b.Width / 10.0:0.##}x{b.Height / 10.0:0.##} cm @ X{b.MinX:0.#} Y{b.MinY:0.#}, {req.Tool}, {req.SpeedMmMin} mm/min, {req.MaxPowerPct}%, {req.Passes}x{(req.CrossHatch ? " CrossHatch" : "")})");
     }
 
     private ToolExecutionOutcome ExecConfigureSvgLayers(Dictionary<string, JsonElement> args)
@@ -401,16 +426,81 @@ public sealed class AiToolExecutor
         cfg.AirAssist = GetBool(args, "air_assist", cfg.AirAssist);
         cfg.SeparateParts = GetBool(args, "separate_parts", cfg.SeparateParts);
         cfg.PartMergeGapMm = GetLengthMm(args, "part_merge_gap_mm", cfg.PartMergeGapMm);
+        cfg.IncludeInnerCuts = GetBool(args, "include_inner_cuts", cfg.IncludeInnerCuts);
+        cfg.MinInnerCutAreaMm2 = GetDouble(args, "min_inner_cut_area_mm2", cfg.MinInnerCutAreaMm2);
+        if (GetBool(args, "clear_manual_inner_cuts", false))
+            cfg.ManualInnerCuts.Clear();
+
+        if (args.TryGetValue("add_inner_cuts", out var cutsEl) && cutsEl.ValueKind == JsonValueKind.Array)
+        {
+            var bounds = _ws.Document.EngravingBounds.IsValid ? _ws.Document.EngravingBounds : _ws.Document.DrawingBounds;
+            if (bounds.IsValid && bounds.Width > 0.2 && bounds.Height > 0.2)
+            {
+                foreach (var item in cutsEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var dict = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var p in item.EnumerateObject())
+                        dict[p.Name] = p.Value;
+
+                    var innerShape = Enum.TryParse<InnerCutShape>(GetStr(dict, "shape"), true, out var parsedInner)
+                        ? parsedInner
+                        : InnerCutShape.Rectangle;
+
+                    double normX = 0.5, normY = 0.5, normW = 0.08, normH = 0.2;
+                    if (Has(dict, "x_pct")) normX = GetDouble(dict, "x_pct", 50.0) / 100.0;
+                    else if (Has(dict, "center_x_mm")) normX = (GetDouble(dict, "center_x_mm", bounds.CenterX) - bounds.MinX) / bounds.Width;
+
+                    if (Has(dict, "y_pct")) normY = GetDouble(dict, "y_pct", 50.0) / 100.0;
+                    else if (Has(dict, "center_y_mm")) normY = (GetDouble(dict, "center_y_mm", bounds.CenterY) - bounds.MinY) / bounds.Height;
+
+                    double diamMm = GetDouble(dict, "diameter_mm", 0.0);
+                    if (diamMm > 0)
+                    {
+                        normW = diamMm / bounds.Width;
+                        normH = diamMm / bounds.Height;
+                    }
+                    else
+                    {
+                        if (Has(dict, "width_pct")) normW = GetDouble(dict, "width_pct", 8.0) / 100.0;
+                        else if (Has(dict, "width_mm")) normW = GetDouble(dict, "width_mm", 4.0) / bounds.Width;
+
+                        if (Has(dict, "height_pct")) normH = GetDouble(dict, "height_pct", 20.0) / 100.0;
+                        else if (Has(dict, "height_mm")) normH = GetDouble(dict, "height_mm", 4.0) / bounds.Height;
+                    }
+
+                    cfg.ManualInnerCuts.Add(new ManualInnerCut
+                    {
+                        Id = Guid.NewGuid().ToString("N")[..8],
+                        Shape = innerShape,
+                        NormX = normX,
+                        NormY = normY,
+                        NormWidth = normW,
+                        NormHeight = normH
+                    });
+                }
+            }
+        }
 
         _ws.ApplyCutAround(cfg);
         int polyCount = _ws.Document.CutAroundPolygons.Count;
+        int innerCount = _ws.Document.CutAroundInnerCount;
+        int outerCount = Math.Max(0, polyCount - innerCount);
+        string partsDesc = innerCount > 0
+            ? $"{innerCount} interno(s) + {outerCount} peça(s)"
+            : $"{outerCount} peça(s)";
         return new(OkJson(new
             {
                 enabled = true,
                 shape = cfg.Shape.ToString(),
                 polygonCount = polyCount,
+                innerCutoutCount = innerCount,
+                manualInnerCutCount = cfg.ManualInnerCuts.Count,
+                outerPieceCount = outerCount,
                 separateParts = cfg.SeparateParts,
                 partMergeGapMm = cfg.PartMergeGapMm,
+                includeInnerCuts = cfg.IncludeInnerCuts,
+                minInnerCutAreaMm2 = cfg.MinInnerCutAreaMm2,
                 marginMm = cfg.MarginMm,
                 speedMmMin = cfg.SpeedMmMin,
                 powerPercent = cfg.PowerPercent,
@@ -419,7 +509,9 @@ public sealed class AiToolExecutor
                 zStepMm = cfg.ZStepMm,
                 airAssist = cfg.AirAssist
             }),
-            $"Corte em volta ({cfg.Shape}, {polyCount} peça(s), {cfg.SpeedMmMin} mm/min, {cfg.PowerPercent}%, {cfg.Passes}x) aplicado");
+            string.Format(CultureInfo.InvariantCulture,
+                "Corte em volta ({0}, {1}, margem {2:0.#}mm, {3} mm/min, {4}%, {5}x) aplicado",
+                cfg.Shape, partsDesc, cfg.MarginMm, cfg.SpeedMmMin, cfg.PowerPercent, cfg.Passes));
     }
 
     private ToolExecutionOutcome ExecPositionTransform(Dictionary<string, JsonElement> args)
@@ -434,7 +526,8 @@ public sealed class AiToolExecutor
             GetDoubleN(args, "rotate_deg"),
             GetDoubleN(args, "scale_factor"),
             GetLengthMmN(args, "target_width_mm", "target_width_cm"),
-            GetLengthMmN(args, "target_height_mm", "target_height_cm"));
+            GetLengthMmN(args, "target_height_mm", "target_height_cm"),
+            GetBool(args, "keep_aspect_ratio", true));
 
         var b = _ws.Document.DrawingBounds;
         return new(OkJson(new

@@ -11,11 +11,48 @@ public enum CutAroundShape
     Contour = 4
 }
 
+public enum InnerCutShape
+{
+    Rectangle = 0,
+    Circle = 1,
+    RoundedRectangle = 2,
+    Polygon = 3
+}
+
+public sealed class ManualInnerCut
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public InnerCutShape Shape { get; set; } = InnerCutShape.Rectangle;
+    /// <summary>Normalized center X (0..1) relative to EngravingBounds so moves/scales track automatically.</summary>
+    public double NormX { get; set; } = 0.5;
+    /// <summary>Normalized center Y (0..1) relative to EngravingBounds (0 = bottom, 1 = top).</summary>
+    public double NormY { get; set; } = 0.5;
+    /// <summary>Normalized width (0..1) relative to EngravingBounds.Width.</summary>
+    public double NormWidth { get; set; } = 0.1;
+    /// <summary>Normalized height (0..1) relative to EngravingBounds.Height.</summary>
+    public double NormHeight { get; set; } = 0.1;
+    public double CornerRadiusMm { get; set; } = 0.0;
+    /// <summary>Flat [nx0, ny0, nx1, ny1, ...] normalized 0..1 relative to EngravingBounds (used when Shape == Polygon).</summary>
+    public List<double>? NormPoints { get; set; }
+
+    public ManualInnerCut Clone() => new()
+    {
+        Id = Id,
+        Shape = Shape,
+        NormX = NormX,
+        NormY = NormY,
+        NormWidth = NormWidth,
+        NormHeight = NormHeight,
+        CornerRadiusMm = CornerRadiusMm,
+        NormPoints = NormPoints != null ? new List<double>(NormPoints) : null
+    };
+}
+
 public sealed class CutAroundConfig
 {
     public bool Enabled { get; set; } = false;
     public CutAroundShape Shape { get; set; } = CutAroundShape.Rectangle;
-    public double MarginMm { get; set; } = 2.0;
+    public double MarginMm { get; set; } = 0.0;
     public double CornerRadiusMm { get; set; } = 3.0;
     public int SpeedMmMin { get; set; } = 250;
     public int PowerPercent { get; set; } = 90;
@@ -25,6 +62,10 @@ public sealed class CutAroundConfig
     public bool AirAssist { get; set; } = true;
     public bool SeparateParts { get; set; } = true;
     public double PartMergeGapMm { get; set; } = 0.0;
+    public bool IncludeInnerCuts { get; set; } = false;
+    /// <summary>0 = Auto scale-adaptive threshold based on job dimensions; positive values override explicitly.</summary>
+    public double MinInnerCutAreaMm2 { get; set; } = 0.0;
+    public List<ManualInnerCut> ManualInnerCuts { get; set; } = new();
 
     public CutAroundConfig Clone() => new()
     {
@@ -39,7 +80,10 @@ public sealed class CutAroundConfig
         ZStepMm = ZStepMm,
         AirAssist = AirAssist,
         SeparateParts = SeparateParts,
-        PartMergeGapMm = PartMergeGapMm
+        PartMergeGapMm = PartMergeGapMm,
+        IncludeInnerCuts = IncludeInnerCuts,
+        MinInnerCutAreaMm2 = MinInnerCutAreaMm2,
+        ManualInnerCuts = ManualInnerCuts?.Select(c => c.Clone()).ToList() ?? new()
     };
 
     public void ValidateAndClamp()
@@ -56,6 +100,27 @@ public sealed class CutAroundConfig
         ZStepMm = Math.Clamp(ZStepMm, 0, 20);
         if (double.IsNaN(PartMergeGapMm) || double.IsInfinity(PartMergeGapMm)) PartMergeGapMm = 0;
         PartMergeGapMm = Math.Clamp(PartMergeGapMm, 0, 20);
+        if (double.IsNaN(MinInnerCutAreaMm2) || double.IsInfinity(MinInnerCutAreaMm2)) MinInnerCutAreaMm2 = 0.0;
+        MinInnerCutAreaMm2 = Math.Clamp(MinInnerCutAreaMm2, 0.0, 5000.0);
+
+        ManualInnerCuts ??= new();
+        for (int i = 0; i < ManualInnerCuts.Count; i++)
+        {
+            var c = ManualInnerCuts[i] ?? new ManualInnerCut();
+            if (string.IsNullOrWhiteSpace(c.Id)) c.Id = Guid.NewGuid().ToString("N")[..8];
+            if (!Enum.IsDefined(typeof(InnerCutShape), c.Shape)) c.Shape = InnerCutShape.Rectangle;
+            c.NormX = double.IsFinite(c.NormX) ? Math.Clamp(c.NormX, -0.2, 1.2) : 0.5;
+            c.NormY = double.IsFinite(c.NormY) ? Math.Clamp(c.NormY, -0.2, 1.2) : 0.5;
+            c.NormWidth = double.IsFinite(c.NormWidth) ? Math.Clamp(c.NormWidth, 0.003, 1.2) : 0.1;
+            c.NormHeight = double.IsFinite(c.NormHeight) ? Math.Clamp(c.NormHeight, 0.003, 1.2) : 0.1;
+            c.CornerRadiusMm = double.IsFinite(c.CornerRadiusMm) ? Math.Clamp(c.CornerRadiusMm, 0.0, 50.0) : 0.0;
+            if (c.NormPoints != null)
+            {
+                for (int pi = 0; pi < c.NormPoints.Count; pi++)
+                    c.NormPoints[pi] = double.IsFinite(c.NormPoints[pi]) ? Math.Clamp(c.NormPoints[pi], -0.2, 1.2) : 0.5;
+            }
+            ManualInnerCuts[i] = c;
+        }
     }
 }
 
@@ -69,8 +134,12 @@ public sealed class GCodeDocument
     public string JobName { get; set; } = "Sem trabalho";
     public CutAroundConfig CutAroundConfig { get; private set; } = new();
     public bool HasCutAround => CutAroundConfig.Enabled && _cutAroundCommands.Count > 0;
+    public int CutAroundInnerCount { get; private set; }
     public IReadOnlyList<IReadOnlyList<(double X, double Y)>> CutAroundPolygons { get; private set; } = Array.Empty<IReadOnlyList<(double, double)>>();
-    public IReadOnlyList<(double X, double Y)> CutAroundPolygon => CutAroundPolygons.Count > 0 ? CutAroundPolygons[0] : Array.Empty<(double, double)>();
+    public IReadOnlyList<(double X, double Y)> CutAroundPolygon =>
+        CutAroundPolygons.Count > CutAroundInnerCount
+            ? CutAroundPolygons[CutAroundInnerCount]
+            : (CutAroundPolygons.Count > 0 ? CutAroundPolygons[0] : Array.Empty<(double, double)>());
 
     public IReadOnlyList<GCodeCommand> BaseCommands => _baseCommands;
     public IReadOnlyList<GCodeCommand> CutAroundCommands => _cutAroundCommands;
@@ -93,6 +162,7 @@ public sealed class GCodeDocument
         _baseCommands.Clear();
         _cutAroundCommands.Clear();
         CutAroundConfig.Enabled = false;
+        CutAroundInnerCount = 0;
         CutAroundPolygons = Array.Empty<IReadOnlyList<(double, double)>>();
         JobName = string.IsNullOrWhiteSpace(jobName) ? "Trabalho" : jobName.Trim();
         MaxPwmReference = Math.Max(1, maxPwm);
@@ -118,13 +188,14 @@ public sealed class GCodeDocument
         IEnumerable<GCodeCommand> cutCommands,
         IReadOnlyList<(double X, double Y)> polygon,
         int maxPwm = 1000) =>
-        SetCutAround(config, cutCommands, polygon.Count > 0 ? new[] { polygon } : Array.Empty<IReadOnlyList<(double, double)>>(), maxPwm);
+        SetCutAround(config, cutCommands, polygon.Count > 0 ? new[] { polygon } : Array.Empty<IReadOnlyList<(double, double)>>(), maxPwm, 0);
 
     public void SetCutAround(
         CutAroundConfig config,
         IEnumerable<GCodeCommand> cutCommands,
         IReadOnlyList<IReadOnlyList<(double X, double Y)>> polygons,
-        int maxPwm = 1000)
+        int maxPwm = 1000,
+        int innerCutoutCount = 0)
     {
         config.ValidateAndClamp();
         CutAroundConfig = config.Clone();
@@ -138,6 +209,7 @@ public sealed class GCodeDocument
             _cutAroundCommands.Add(cmd);
         }
         CutAroundPolygons = polygons;
+        CutAroundInnerCount = Math.Clamp(innerCutoutCount, 0, polygons.Count);
         RebuildCombinedAndAnalyze(maxPwm);
     }
 
@@ -145,6 +217,7 @@ public sealed class GCodeDocument
     {
         CutAroundConfig.Enabled = false;
         _cutAroundCommands.Clear();
+        CutAroundInnerCount = 0;
         CutAroundPolygons = Array.Empty<IReadOnlyList<(double, double)>>();
         RebuildCombinedAndAnalyze(maxPwm);
     }
@@ -156,6 +229,7 @@ public sealed class GCodeDocument
         _combinedCommands.Clear();
         _segments.Clear();
         CutAroundConfig = new CutAroundConfig();
+        CutAroundInnerCount = 0;
         CutAroundPolygons = Array.Empty<IReadOnlyList<(double, double)>>();
         EngravingBounds = BoundingBox.Empty;
         DrawingBounds = BoundingBox.Empty;
@@ -237,25 +311,29 @@ public sealed class GCodeDocument
         RebuildCombinedAndAnalyze(maxPwm);
     }
 
-    public void ScaleUniform(double scaleFactor, int maxPwm = 1000)
+    public void ScaleUniform(double scaleFactor, int maxPwm = 1000) =>
+        ScaleXY(scaleFactor, scaleFactor, maxPwm);
+
+    public void ScaleXY(double scaleX, double scaleY, int maxPwm = 1000)
     {
-        if (scaleFactor <= 0.01 || Math.Abs(scaleFactor - 1.0) < 1e-6) return;
+        if (scaleX <= 0.01 || scaleY <= 0.01) return;
+        if (Math.Abs(scaleX - 1.0) < 1e-6 && Math.Abs(scaleY - 1.0) < 1e-6) return;
         var b = DrawingBounds.IsValid ? DrawingBounds : TotalBounds;
         if (!b.IsValid) return;
 
         var ox = b.MinX;
         var oy = b.MinY;
-        TransformList(_baseCommands, x => ox + (x - ox) * scaleFactor, y => oy + (y - oy) * scaleFactor);
-        TransformList(_cutAroundCommands, x => ox + (x - ox) * scaleFactor, y => oy + (y - oy) * scaleFactor);
+        TransformList(_baseCommands, x => ox + (x - ox) * scaleX, y => oy + (y - oy) * scaleY);
+        TransformList(_cutAroundCommands, x => ox + (x - ox) * scaleX, y => oy + (y - oy) * scaleY);
         if (CutAroundPolygons.Count > 0)
             CutAroundPolygons = CutAroundPolygons
-                .Select(poly => (IReadOnlyList<(double X, double Y)>)poly.Select(p => (ox + (p.X - ox) * scaleFactor, oy + (p.Y - oy) * scaleFactor)).ToArray())
+                .Select(poly => (IReadOnlyList<(double X, double Y)>)poly.Select(p => (ox + (p.X - ox) * scaleX, oy + (p.Y - oy) * scaleY)).ToArray())
                 .ToArray();
 
         RebuildCombinedAndAnalyze(maxPwm);
     }
 
-    public void ResizeToDimensions(double? targetWidthMm, double? targetHeightMm, int maxPwm = 1000)
+    public void ResizeToDimensions(double? targetWidthMm, double? targetHeightMm, int maxPwm = 1000, bool keepAspectRatio = true)
     {
         var b = DrawingBounds.IsValid ? DrawingBounds : TotalBounds;
         if (!b.IsValid) return;
@@ -266,6 +344,12 @@ public sealed class GCodeDocument
         double? scaleH = targetHeightMm.HasValue && targetHeightMm.Value > 0.1 && b.Height > 0.01
             ? targetHeightMm.Value / b.Height
             : null;
+
+        if (!keepAspectRatio && scaleW.HasValue && scaleH.HasValue)
+        {
+            ScaleXY(scaleW.Value, scaleH.Value, maxPwm);
+            return;
+        }
 
         double? factor = (scaleW, scaleH) switch
         {

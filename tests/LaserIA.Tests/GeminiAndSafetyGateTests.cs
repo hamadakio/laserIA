@@ -498,4 +498,68 @@ public sealed class GeminiAndSafetyGateTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public async Task ExecConfigureImageEngraving_CutOnlyVectorize_ShouldPreservePositionSize_DisableCutAround_AndUse150Speed98Power()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "LaserIA_CutOnly_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var settings = new AppSettings();
+            var materials = new MaterialLibraryService(tmpDir);
+            await using var mc = new MachineController();
+            var cam = new CameraStateService(settings);
+            var ws = new WorkspaceStateService(settings, mc, cam);
+
+            using var img = new Image<Rgba32>(80, 60, Color.White);
+            for (int y = 10; y < 50; y++)
+                for (int x = 10; x < 70; x++)
+                    img[x, y] = new Rgba32(10, 10, 10, 255);
+            using var ms = new MemoryStream();
+            img.SaveAsPng(ms);
+            ws.LoadActiveImage(ms.ToArray(), "cut_shape.png", autoBuildInitialEngraving: true);
+
+            // User resizes to 55mm wide, moves to X=140 Y=170, and previously had a CutAround active
+            ws.PositionOrTransformJob(moveToX: 140, moveToY: 170, centerOnBed: false, resetToOrigin: false, translateDx: null, translateDy: null, rotateDeg: null, scaleFactor: null, targetWidthMm: 55, targetHeightMm: null);
+            ws.ApplyCutAround(new LaserIA.Core.GCode.CutAroundConfig { Enabled = true, Shape = LaserIA.Core.GCode.CutAroundShape.Contour, MarginMm = 1.0, Passes = 2 });
+            Assert.True(ws.Document.HasCutAround);
+
+            var executor = new AiToolExecutor(ws, materials, new SafetyGate());
+            using var argsDoc = JsonDocument.Parse("""
+                {
+                  "tool": "Vectorize",
+                  "laser_mode": "M3",
+                  "speed_mm_min": 150,
+                  "max_power_pct": 98,
+                  "air_assist": true
+                }
+                """);
+            var call = new GeminiToolCall
+            {
+                Name = "configure_image_engraving",
+                Arguments = argsDoc.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone())
+            };
+            var outcome = await executor.ExecuteAsync(call);
+            Assert.Contains("\"ok\":true", outcome.ResultJson);
+
+            // No redundant CutAround double cut
+            Assert.False(ws.Document.HasCutAround);
+
+            // Size and bed position preserved
+            Assert.InRange(ws.Document.DrawingBounds.Width, 53.0, 57.5);
+            Assert.InRange(ws.Document.DrawingBounds.MinX, 138.0, 142.0);
+            Assert.InRange(ws.Document.DrawingBounds.MinY, 168.0, 172.0);
+
+            var gcode = ws.Document.ExportGCodeText();
+            Assert.Contains("F150", gcode);
+            Assert.Contains("M3", gcode);
+            Assert.Contains("S980", gcode);
+            Assert.Contains("M8", gcode);
+            Assert.Equal(1, ws.GetSnapshotInfo().LastRasterConfig!.Passes);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }

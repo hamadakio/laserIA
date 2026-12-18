@@ -377,6 +377,351 @@ public sealed class CamGeneratorsTests
         Assert.Equal(2, doc.CutAroundPolygons.Count);
     }
 
+    [Fact]
+    public void GCodeDocument_ResizeToDimensions_KeepAspectVsUnlocked_AndRotate_ShouldWork()
+    {
+        var lines = new[]
+        {
+            "G90", "G21", "F1000",
+            "G0 X10 Y10", "M3 S500",
+            "G1 X60 Y10", "G1 X60 Y35", "G1 X10 Y35", "G1 X10 Y10",
+            "M5 S0"
+        };
+        var doc = new GCodeDocument();
+        doc.LoadBaseCommands(GCodeParser.ParseLines(lines), "Rect50x25");
+        Assert.Equal(50, doc.DrawingBounds.Width, 1);
+        Assert.Equal(25, doc.DrawingBounds.Height, 1);
+
+        // Keep aspect ratio: width 100 => height automatically 50
+        doc.ResizeToDimensions(100, null, keepAspectRatio: true);
+        Assert.Equal(100, doc.DrawingBounds.Width, 1);
+        Assert.Equal(50, doc.DrawingBounds.Height, 1);
+
+        // Unlock aspect ratio: width 100, height 40 independently
+        doc.ResizeToDimensions(100, 40, keepAspectRatio: false);
+        Assert.Equal(100, doc.DrawingBounds.Width, 1);
+        Assert.Equal(40, doc.DrawingBounds.Height, 1);
+
+        // Rotate 90 deg swaps width and height
+        doc.RotateDegrees(90);
+        Assert.Equal(40, doc.DrawingBounds.Width, 1);
+        Assert.Equal(100, doc.DrawingBounds.Height, 1);
+    }
+
+    [Fact]
+    public void CutAround_Contour_ShouldDetectInnerSlotsFirst_AndKeepTightZeroMarginAfterScale()
+    {
+        // Build a line-art plaque (100x60 mm) with an outer border, floating center strokes ("2026"-like),
+        // and 2 isolated closed vertical rectangular slots (3.2x18 mm each) inside the plaque.
+        var gcodeLines = new List<string> { "G90", "G21", "F3000" };
+        void AddRect(double x0, double y0, double x1, double y1)
+        {
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G0 X{0:0.##} Y{1:0.##}", x0, y0));
+            gcodeLines.Add("M4 S600");
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x1, y0));
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x1, y1));
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x0, y1));
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x0, y0));
+            gcodeLines.Add("M5 S0");
+        }
+
+        // Outer plaque border 0..100 x 0..60
+        AddRect(0, 0, 100, 60);
+        // Floating engraved center artwork inside the empty plaque interior (hatched strokes simulating "2026",
+        // plus an open/curved glyph — must NOT make the whole background or the artwork an inner cut)
+        for (double y = 24; y <= 36; y += 0.6)
+        {
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G0 X38 Y{0:0.##}", y));
+            gcodeLines.Add("M4 S600");
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X46 Y{0:0.##}", y));
+            gcodeLines.Add("M5 S0");
+
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G0 X52 Y{0:0.##}", y));
+            gcodeLines.Add("M4 S600");
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X60 Y{0:0.##}", y));
+            gcodeLines.Add("M5 S0");
+        }
+        // Two vertical interlocking mortise slots (3.2 x 18 mm each)
+        AddRect(20, 21, 23.2, 39);
+        AddRect(76.8, 21, 80, 39);
+
+        var doc = new GCodeDocument();
+        doc.LoadBaseCommands(GCodeParser.ParseLines(gcodeLines), "Plaque2026");
+
+        var cfg = new CutAroundConfig
+        {
+            Enabled = true,
+            Shape = CutAroundShape.Contour,
+            IncludeInnerCuts = true
+            // MarginMm defaults to 0.0
+        };
+        CutAroundGenerator.ApplyToDocument(doc, cfg);
+
+        Assert.True(doc.HasCutAround);
+        Assert.Equal(2, doc.CutAroundInnerCount);
+        Assert.Equal(3, doc.CutAroundPolygons.Count);
+
+        var gcode = doc.ExportGCodeText();
+        int idxInner1 = gcode.IndexOf("; --- Corte Interno 1/2 ---", StringComparison.Ordinal);
+        int idxInner2 = gcode.IndexOf("; --- Corte Interno 2/2 ---", StringComparison.Ordinal);
+        int idxOuter1 = gcode.IndexOf("; --- Peça Externa 1/1 ---", StringComparison.Ordinal);
+        Assert.True(idxInner1 >= 0 && idxInner2 > idxInner1 && idxOuter1 > idxInner2,
+            $"Inner cutouts must be emitted before outer contour. inner1={idxInner1}, inner2={idxInner2}, outer1={idxOuter1}");
+
+        // Outer polygon sits tightly within <= 0.6 mm of the plaque edges (0..100, 0..60)
+        var outer = doc.CutAroundPolygons[doc.CutAroundInnerCount];
+        Assert.InRange(outer.Min(p => p.X), -0.6, 0.3);
+        Assert.InRange(outer.Max(p => p.X), 99.7, 100.6);
+        Assert.InRange(outer.Min(p => p.Y), -0.6, 0.3);
+        Assert.InRange(outer.Max(p => p.Y), 59.7, 60.6);
+
+        // Scaling 2x via WorkspaceStateService must recompute CutAround so MarginMm=1.0 stays ~1.0 mm (not 2.0 mm!)
+        var settings = new LaserIA.Core.Settings.AppSettings();
+        var mc = new LaserIA.Machine.Controller.MachineController();
+        var cam = new LaserIA.Camera.CameraStateService(settings);
+        var ws = new LaserIA.Server.Services.WorkspaceStateService(settings, mc, cam);
+        ws.LoadGeneratedCommands(GCodeParser.ParseLines(gcodeLines), "Plaque2026");
+        ws.ApplyCutAround(new CutAroundConfig { Enabled = true, Shape = CutAroundShape.Contour, MarginMm = 1.0, IncludeInnerCuts = true });
+
+        ws.PositionOrTransformJob(
+            moveToX: null, moveToY: null,
+            centerOnBed: false, resetToOrigin: false,
+            translateDx: null, translateDy: null,
+            rotateDeg: null, scaleFactor: null,
+            targetWidthMm: 200.0, targetHeightMm: null, keepAspectRatio: true);
+
+        var scaledEng = ws.Document.EngravingBounds;
+        var scaledOuter = ws.Document.CutAroundPolygons[ws.Document.CutAroundInnerCount];
+        double leftGap = scaledEng.MinX - scaledOuter.Min(p => p.X);
+        double rightGap = scaledOuter.Max(p => p.X) - scaledEng.MaxX;
+        Assert.InRange(leftGap, 0.5, 1.6);
+        Assert.InRange(rightGap, 0.5, 1.6);
+    }
+
+    [Fact]
+    public void QuickPrompts_ShouldSeedDefaults_AndPersistEditsAndAdditions()
+    {
+        var tmpPath = Path.Combine(Path.GetTempPath(), $"laseria_qp_{Guid.NewGuid():N}.json");
+        try
+        {
+            var fresh = LaserIA.Core.Settings.AppSettings.Load(tmpPath);
+            Assert.Equal(4, fresh.QuickPrompts.Count);
+
+            fresh.QuickPrompts[0].Title = "Chaveiro editado";
+            fresh.QuickPrompts[0].Prompt = "Crie um chaveiro de 50mm com margem 0mm";
+            fresh.QuickPrompts.Add(new LaserIA.Core.Settings.QuickPromptItem
+            {
+                Id = "custom1",
+                Title = "Corte MDF 3mm",
+                Prompt = "Vectorize M3 150 mm/min 98%",
+                Icon = "bolt"
+            });
+            fresh.Save(tmpPath);
+
+            var reloaded = LaserIA.Core.Settings.AppSettings.Load(tmpPath);
+            Assert.Equal(5, reloaded.QuickPrompts.Count);
+            Assert.Equal("Chaveiro editado", reloaded.QuickPrompts[0].Title);
+            Assert.Equal("Crie um chaveiro de 50mm com margem 0mm", reloaded.QuickPrompts[0].Prompt);
+            Assert.Equal("custom1", reloaded.QuickPrompts[4].Id);
+            Assert.Equal("bolt", reloaded.QuickPrompts[4].Icon);
+        }
+        finally
+        {
+            if (File.Exists(tmpPath)) File.Delete(tmpPath);
+        }
+    }
+
+    [Fact]
+    public void CutAround_Contour_ShouldDetectNarrowSlotsAt80mmScale_AndSupportManualInnerCuts()
+    {
+        // Simulate the user's 80x24.7 mm plaque layout with two narrow vertical interlocking slots (0.8 x 7.5 mm)
+        var gcodeLines = new List<string> { "G90", "G21", "F3000" };
+        void AddRect(double x0, double y0, double x1, double y1)
+        {
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G0 X{0:0.##} Y{1:0.##}", x0, y0));
+            gcodeLines.Add("M4 S600");
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x1, y0));
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x1, y1));
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x0, y1));
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x0, y0));
+            gcodeLines.Add("M5 S0");
+        }
+
+        // Plaque border (0..37 x 0..24.7) plus a second separate piece to reach 80 mm total job width
+        AddRect(0, 0, 37, 24.7);
+        for (double y = 9; y <= 15.5; y += 0.4)
+        {
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G0 X13 Y{0:0.##}", y));
+            gcodeLines.Add("M4 S600");
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X24 Y{0:0.##}", y));
+            gcodeLines.Add("M5 S0");
+        }
+        // Two narrow vertical interlocking slots inside the plaque
+        AddRect(8.2, 8.6, 9.0, 16.1);
+        AddRect(28.0, 8.6, 28.8, 16.1);
+        // Right-hand solid piece spanning to X=80 mm
+        AddRect(45, 0, 80, 24.7);
+
+        var doc = new GCodeDocument();
+        doc.LoadBaseCommands(GCodeParser.ParseLines(gcodeLines), "Plaque80mm");
+
+        var cfg = new CutAroundConfig
+        {
+            Enabled = true,
+            Shape = CutAroundShape.Contour,
+            IncludeInnerCuts = true
+            // Defaults: MarginMm = 0, MinInnerCutAreaMm2 = 0 (Auto)
+        };
+        CutAroundGenerator.ApplyToDocument(doc, cfg);
+
+        Assert.True(doc.HasCutAround);
+        Assert.Equal(2, doc.CutAroundInnerCount);
+        Assert.Equal(4, doc.CutAroundPolygons.Count); // 2 inner slots + 2 outer pieces
+
+        // Add a manual inner circle cutout via WorkspaceStateService and scale 2x
+        var settings = new LaserIA.Core.Settings.AppSettings();
+        var mc = new LaserIA.Machine.Controller.MachineController();
+        var cam = new LaserIA.Camera.CameraStateService(settings);
+        var ws = new LaserIA.Server.Services.WorkspaceStateService(settings, mc, cam);
+        ws.LoadGeneratedCommands(GCodeParser.ParseLines(gcodeLines), "Plaque80mm");
+
+        cfg.ManualInnerCuts.Add(new ManualInnerCut
+        {
+            Id = "hole1",
+            Shape = InnerCutShape.Circle,
+            NormX = 0.5,
+            NormY = 0.85,
+            NormWidth = 0.1,
+            NormHeight = 0.15
+        });
+        ws.ApplyCutAround(cfg);
+        Assert.Equal(3, ws.Document.CutAroundInnerCount);
+
+        ws.PositionOrTransformJob(
+            moveToX: null, moveToY: null,
+            centerOnBed: false, resetToOrigin: false,
+            translateDx: null, translateDy: null,
+            rotateDeg: null, scaleFactor: null,
+            targetWidthMm: 160.0, targetHeightMm: null, keepAspectRatio: true);
+
+        Assert.Equal(3, ws.Document.CutAroundInnerCount);
+        var gcode = ws.Document.ExportGCodeText();
+        int idxInner = gcode.IndexOf("; --- Corte Interno 1/3 ---", StringComparison.Ordinal);
+        int idxOuter = gcode.IndexOf("; --- Peça Externa 1/2 ---", StringComparison.Ordinal);
+        Assert.True(idxInner >= 0 && idxOuter > idxInner, "Manual and auto inner cuts must remain BEFORE outer cuts after scaling.");
+
+        var scaledEng = ws.Document.EngravingBounds;
+        var anyInnerInside = ws.Document.CutAroundPolygons
+            .Take(ws.Document.CutAroundInnerCount)
+            .All(poly => poly.Min(p => p.X) >= scaledEng.MinX - 0.5 && poly.Max(p => p.X) <= scaledEng.MaxX + 0.5);
+        Assert.True(anyInnerInside, "All scaled inner cuts must stay inside the scaled engraving bounds.");
+    }
+
+    [Fact]
+    public void CutAround_DefaultConfig_ShouldNotAutoCutInteriorDetails_AndShouldSupportCandidatePolygonSelection()
+    {
+        var gcodeLines = new List<string> { "G90", "G21", "F3000" };
+        void AddRect(double x0, double y0, double x1, double y1)
+        {
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G0 X{0:0.##} Y{1:0.##}", x0, y0));
+            gcodeLines.Add("M4 S600");
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x1, y0));
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x1, y1));
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x0, y1));
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.##} Y{1:0.##}", x0, y0));
+            gcodeLines.Add("M5 S0");
+        }
+
+        AddRect(0, 0, 100, 60);
+        for (double y = 24; y <= 36; y += 0.6)
+        {
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G0 X38 Y{0:0.##}", y));
+            gcodeLines.Add("M4 S600");
+            gcodeLines.Add(string.Format(CultureInfo.InvariantCulture, "G1 X46 Y{0:0.##}", y));
+            gcodeLines.Add("M5 S0");
+        }
+        AddRect(20, 21, 23.2, 39);
+        AddRect(76.8, 21, 80, 39);
+
+        var doc = new GCodeDocument();
+        doc.LoadBaseCommands(GCodeParser.ParseLines(gcodeLines), "PlaqueSelect");
+
+        // Default config must NOT blindly auto-cut interior regions
+        var defaultCfg = new CutAroundConfig { Enabled = true, Shape = CutAroundShape.Contour };
+        Assert.False(defaultCfg.IncludeInnerCuts);
+        CutAroundGenerator.ApplyToDocument(doc, defaultCfg);
+        Assert.Equal(0, doc.CutAroundInnerCount);
+        Assert.Single(doc.CutAroundPolygons);
+
+        // Candidate detection still surfaces both slots so the user can pick ONLY the one(s) they want
+        var candidates = CutAroundGenerator.DetectInnerCutoutCandidates(doc);
+        Assert.Equal(2, candidates.Count);
+
+        var chosen = candidates[0];
+        var bounds = doc.EngravingBounds;
+        var normPts = new List<double>(chosen.Count * 2);
+        foreach (var pt in chosen)
+        {
+            normPts.Add((pt.X - bounds.MinX) / bounds.Width);
+            normPts.Add((pt.Y - bounds.MinY) / bounds.Height);
+        }
+
+        defaultCfg.ManualInnerCuts.Add(new ManualInnerCut
+        {
+            Id = "pick1",
+            Shape = InnerCutShape.Polygon,
+            NormX = (chosen.Average(p => p.X) - bounds.MinX) / bounds.Width,
+            NormY = (chosen.Average(p => p.Y) - bounds.MinY) / bounds.Height,
+            NormWidth = (chosen.Max(p => p.X) - chosen.Min(p => p.X)) / bounds.Width,
+            NormHeight = (chosen.Max(p => p.Y) - chosen.Min(p => p.Y)) / bounds.Height,
+            NormPoints = normPts
+        });
+        CutAroundGenerator.ApplyToDocument(doc, defaultCfg);
+
+        Assert.Equal(1, doc.CutAroundInnerCount);
+        Assert.Equal(2, doc.CutAroundPolygons.Count);
+        var gcode = doc.ExportGCodeText();
+        int idxInner = gcode.IndexOf("; --- Corte Interno 1/1 ---", StringComparison.Ordinal);
+        int idxOuter = gcode.IndexOf("; --- Peça Externa 1/1 ---", StringComparison.Ordinal);
+        Assert.True(idxInner >= 0 && idxOuter > idxInner);
+    }
+
+    [Fact]
+    public void Workspace_ScalingRasterImage_ShouldRegenerateFullDensityScanlines()
+    {
+        var png = CreateTestImagePng();
+        var settings = new LaserIA.Core.Settings.AppSettings();
+        var mc = new LaserIA.Machine.Controller.MachineController();
+        var cam = new LaserIA.Camera.CameraStateService(settings);
+        var ws = new LaserIA.Server.Services.WorkspaceStateService(settings, mc, cam);
+
+        ws.LoadActiveImage(png, "test.png", autoBuildInitialEngraving: false);
+        ws.BuildImageEngraving(new RasterJobRequest
+        {
+            Tool = RasterToolMode.Line2Line,
+            WidthMm = 40,
+            QualityLinesPerMm = 4,
+            SpeedMmMin = 3000,
+            MaxPowerPct = 60
+        }, preserveCutAround: false);
+
+        int baseCountBefore = ws.Document.BaseCommands.Count;
+        Assert.True(baseCountBefore > 20);
+
+        ws.PositionOrTransformJob(
+            moveToX: 15, moveToY: 20,
+            centerOnBed: false, resetToOrigin: false,
+            translateDx: null, translateDy: null,
+            rotateDeg: null, scaleFactor: null,
+            targetWidthMm: 120.0, targetHeightMm: null, keepAspectRatio: true);
+
+        Assert.InRange(ws.Document.EngravingBounds.Width, 118.0, 122.0);
+        Assert.InRange(ws.Document.EngravingBounds.MinX, 14.5, 15.5);
+        Assert.InRange(ws.Document.EngravingBounds.MinY, 19.5, 20.5);
+        Assert.True(ws.Document.BaseCommands.Count > baseCountBefore * 2,
+            $"Expected regenerated raster to have > 2x commands after 3x scale (before={baseCountBefore}, after={ws.Document.BaseCommands.Count}).");
+    }
+
     private static double SignedArea(IReadOnlyList<(double X, double Y)> poly)
     {
         double area = 0;

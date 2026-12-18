@@ -1,7 +1,7 @@
-import { Canvas2DRenderer } from './canvas2d.js?v=20261218';
-import { Canvas3DRenderer } from './canvas3d.js?v=20261218';
-import { AiCopilot } from './ai-copilot.js?v=20261218';
-import { ManualDock } from './manual-dock.js?v=20261218';
+import { Canvas2DRenderer } from './canvas2d.js?v=20261218e';
+import { Canvas3DRenderer } from './canvas3d.js?v=20261218e';
+import { AiCopilot } from './ai-copilot.js?v=20261218e';
+import { ManualDock } from './manual-dock.js?v=20261218e';
 
 class LaserIaApp {
   constructor() {
@@ -10,7 +10,13 @@ class LaserIaApp {
     this.canvas2dEl = document.getElementById('canvas2d');
     this.canvas3dEl = document.getElementById('canvas3d');
 
-    this.canvas2d = new Canvas2DRenderer(this.canvas2dEl, (dx, dy) => this.moveJobBy(dx, dy));
+    this.canvas2d = new Canvas2DRenderer(
+      this.canvas2dEl,
+      (dx, dy) => this.moveJobBy(dx, dy),
+      (payload) => this.transformJob(payload),
+      (rect) => this.addManualInnerCut(rect),
+      (x, y) => this.removeManualInnerCutAt(x, y)
+    );
     this.canvas3d = new Canvas3DRenderer(this.canvas3dEl);
     this.copilot = new AiCopilot(() => this.refreshWorkspace());
     this.dock = new ManualDock(this);
@@ -33,6 +39,127 @@ class LaserIaApp {
     document.getElementById('btnOriginJob').onclick = () => this.transformJob({ resetToOrigin: true });
     document.getElementById('btnRotate90').onclick = () => this.transformJob({ rotateDeg: 90 });
 
+    // Transform Popover (Scale & Rotate with aspect-ratio lock)
+    const tfPop = document.getElementById('transformPopover');
+    const tfW = document.getElementById('tfWidthMm');
+    const tfH = document.getElementById('tfHeightMm');
+    const chkAspect = document.getElementById('chkKeepAspect');
+    const tfCm = document.getElementById('tfCmPreview');
+    const updateCmPreview = () => {
+      const w = Number(tfW.value) || 0;
+      const h = Number(tfH.value) || 0;
+      tfCm.textContent = w > 0 && h > 0 ? `${(w / 10).toFixed(1)}×${(h / 10).toFixed(1)} cm` : '—';
+    };
+
+    document.getElementById('btnToggleTransformPop').onclick = () => {
+      this._syncTransformInputs();
+      tfPop.classList.toggle('hidden');
+    };
+    document.getElementById('btnCloseTransformPop').onclick = () => tfPop.classList.add('hidden');
+
+    tfW.addEventListener('input', () => {
+      const b = this.workspaceState?.snapshot?.drawingBounds;
+      if (chkAspect.checked && b?.isValid && b.width > 0.01) {
+        const w = Number(tfW.value);
+        if (w > 0) tfH.value = (w * (b.height / b.width)).toFixed(1);
+      }
+      updateCmPreview();
+    });
+    tfH.addEventListener('input', () => {
+      const b = this.workspaceState?.snapshot?.drawingBounds;
+      if (chkAspect.checked && b?.isValid && b.height > 0.01) {
+        const h = Number(tfH.value);
+        if (h > 0) tfW.value = (h * (b.width / b.height)).toFixed(1);
+      }
+      updateCmPreview();
+    });
+
+    document.getElementById('btnApplyScale').onclick = () => {
+      const w = Number(tfW.value);
+      const h = Number(tfH.value);
+      if (!(w > 0) && !(h > 0)) return;
+      this.transformJob({
+        targetWidthMm: w > 0 ? w : null,
+        targetHeightMm: h > 0 ? h : null,
+        keepAspectRatio: chkAspect.checked
+      });
+    };
+    tfPop.querySelectorAll('[data-scale]').forEach((btn) => {
+      btn.onclick = () => this.transformJob({ scaleFactor: Number(btn.dataset.scale) });
+    });
+    tfPop.querySelectorAll('[data-rot]').forEach((btn) => {
+      btn.onclick = () => this.transformJob({ rotateDeg: Number(btn.dataset.rot) });
+    });
+    document.getElementById('btnApplyRotate').onclick = () => {
+      const deg = Number(document.getElementById('tfRotateDeg').value);
+      if (Number.isFinite(deg) && Math.abs(deg) > 0.01)
+        this.transformJob({ rotateDeg: deg });
+    };
+
+    // Inner Cut Select & Insert Mode Popover
+    const innerPop = document.getElementById('innerCutPopover');
+    const btnInner = document.getElementById('btnToggleInnerCut');
+    const icSelectHint = document.getElementById('icSelectHint');
+    const icStampRow = document.getElementById('icStampRow');
+    const icStampW = document.getElementById('icStampW');
+    const icStampH = document.getElementById('icStampH');
+    const icStampWLabel = document.getElementById('icStampWLabel');
+    const icStampHLabel = document.getElementById('icStampHLabel');
+    let selectedInnerMode = 'select';
+
+    const syncStampInputs = () => {
+      const w = Number(icStampW?.value || 0);
+      const h = Number(icStampH?.value || 0);
+      this.canvas2d.stampSizeMm = selectedInnerMode === 'circle'
+        ? { w, h: w }
+        : { w, h };
+    };
+    if (icStampW) icStampW.addEventListener('input', syncStampInputs);
+    if (icStampH) icStampH.addEventListener('input', syncStampInputs);
+
+    const applyInnerMode = async (mode) => {
+      selectedInnerMode = mode || null;
+      const on = !!selectedInnerMode;
+      if (btnInner) btnInner.classList.toggle('active', on);
+      if (innerPop) innerPop.classList.toggle('hidden', !on);
+      if (on) {
+        tfPop.classList.add('hidden');
+        innerPop.querySelectorAll('[data-inner-mode]').forEach((b) =>
+          b.classList.toggle('active', b.dataset.innerMode === selectedInnerMode));
+        const isSelect = selectedInnerMode === 'select';
+        if (icSelectHint) icSelectHint.classList.toggle('hidden', !isSelect);
+        if (icStampRow) icStampRow.classList.toggle('hidden', isSelect);
+        if (icStampWLabel && icStampHLabel) {
+          const isCircle = selectedInnerMode === 'circle';
+          icStampWLabel.firstChild.textContent = isCircle ? 'Diâmetro Ø (mm, opc.)' : 'Largura (mm, opc.)';
+          icStampHLabel.classList.toggle('hidden', isCircle);
+        }
+        syncStampInputs();
+        if (isSelect) {
+          this.canvas2d.setInnerCutMode('select');
+          await this.loadInnerCutCandidates();
+        } else {
+          this.canvas2d.setInnerCutMode(selectedInnerMode);
+        }
+      } else {
+        this.canvas2d.setInnerCutMode(null, []);
+      }
+    };
+
+    this.setInnerCutDrawMode = (on, shape = 0) => applyInnerMode(on ? (shape === 1 ? 'circle' : 'select') : null);
+    if (btnInner) btnInner.onclick = () => applyInnerMode(this.canvas2d.innerCutMode ? null : 'select');
+    const btnCloseInner = document.getElementById('btnCloseInnerCutPop');
+    if (btnCloseInner) btnCloseInner.onclick = () => applyInnerMode(null);
+    const btnDoneInner = document.getElementById('btnDoneInnerCutPop');
+    if (btnDoneInner) btnDoneInner.onclick = () => applyInnerMode(null);
+    const btnClearInner = document.getElementById('btnClearManualInnerCuts');
+    if (btnClearInner) btnClearInner.onclick = () => this.clearManualInnerCuts();
+    if (innerPop) {
+      innerPop.querySelectorAll('[data-inner-mode]').forEach((btn) => {
+        btn.onclick = () => applyInnerMode(btn.dataset.innerMode);
+      });
+    }
+
     document.getElementById('btnQuickFraming').onclick = () => {
       this.canvas2d.clearTrail();
       fetch('/api/machine/action/framing', { method: 'POST' });
@@ -49,7 +176,13 @@ class LaserIaApp {
 
     document.getElementById('btnEmergencyStop').onclick = () => fetch('/api/machine/action/stop', { method: 'POST' });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') fetch('/api/machine/action/stop', { method: 'POST' });
+      if (e.key === 'Escape') {
+        if (this.canvas2d.innerCutMode) {
+          this.setInnerCutDrawMode?.(false);
+          return;
+        }
+        fetch('/api/machine/action/stop', { method: 'POST' });
+      }
     });
 
     document.getElementById('machinePill').onclick = () => this.openConnectModal();
@@ -138,6 +271,44 @@ class LaserIaApp {
     await this.refreshWorkspace();
   }
 
+  async loadInnerCutCandidates() {
+    try {
+      const resp = await fetch('/api/cam/cutaround/inner-candidates');
+      if (resp.ok) {
+        const data = await resp.json();
+        this.canvas2d.setInnerCutCandidates(data.candidates || []);
+      }
+    } catch { }
+  }
+
+  async addManualInnerCut(rect) {
+    const resp = await fetch('/api/cam/cutaround/inner-cut', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rect)
+    });
+    if (resp.ok) {
+      await this.refreshWorkspace();
+      if (this.canvas2d.innerCutMode === 'select') await this.loadInnerCutCandidates();
+    }
+  }
+
+  async removeManualInnerCutAt(x, y) {
+    const resp = await fetch('/api/cam/cutaround/inner-cut/toggle-at', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ x, y })
+    });
+    if (resp.ok) {
+      await this.refreshWorkspace();
+      if (this.canvas2d.innerCutMode === 'select') await this.loadInnerCutCandidates();
+    }
+  }
+
+  async clearManualInnerCuts() {
+    await fetch('/api/cam/cutaround/inner-cuts', { method: 'DELETE' });
+    await this.refreshWorkspace();
+    if (this.canvas2d.innerCutMode === 'select') await this.loadInnerCutCandidates();
+  }
+
   async refreshWorkspace() {
     const resp = await fetch('/api/workspace/state');
     const data = await resp.json();
@@ -152,6 +323,25 @@ class LaserIaApp {
       meta.textContent = `${s.jobName} • ${b.width.toFixed(1)}×${b.height.toFixed(1)}mm (${(b.width / 10).toFixed(2)}×${(b.height / 10).toFixed(2)}cm) @ X${b.minX.toFixed(1)} Y${b.minY.toFixed(1)} • ${s.lineCount} linhas${s.cutAround?.enabled ? ` • +CutAround (${s.cutAround.marginMm}mm)` : ''}`;
     } else {
       meta.textContent = 'Mesa vazia — arraste foto, SVG, DXF ou G-code, ou peça à IA →';
+    }
+    this._syncTransformInputs();
+    if (this.canvas2d.innerCutMode === 'select') this.loadInnerCutCandidates();
+  }
+
+  _syncTransformInputs() {
+    const tfW = document.getElementById('tfWidthMm');
+    const tfH = document.getElementById('tfHeightMm');
+    const tfCm = document.getElementById('tfCmPreview');
+    if (!tfW || !tfH || !tfCm) return;
+    const b = this.workspaceState?.snapshot?.drawingBounds;
+    if (b?.isValid) {
+      if (document.activeElement !== tfW) tfW.value = b.width.toFixed(1);
+      if (document.activeElement !== tfH) tfH.value = b.height.toFixed(1);
+      tfCm.textContent = `${(b.width / 10).toFixed(1)}×${(b.height / 10).toFixed(1)} cm`;
+    } else {
+      tfW.value = '';
+      tfH.value = '';
+      tfCm.textContent = '—';
     }
   }
 

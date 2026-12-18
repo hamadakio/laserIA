@@ -27,6 +27,17 @@ export class AiCopilot {
     this.dualSplitEl = document.getElementById('aiDualSplit');
     this.dualEnabled = false;
     this.availableModels = [];
+    this.quickPrompts = [];
+    this.suggestionsEl = document.getElementById('aiSuggestions');
+    this.qpModal = document.getElementById('quickPromptsModal');
+    this.qpListEl = document.getElementById('qpList');
+    this.qpFormTitleEl = document.getElementById('qpFormTitle');
+    this.qpIdEl = document.getElementById('qpId');
+    this.qpTitleEl = document.getElementById('qpTitle');
+    this.qpIconEl = document.getElementById('qpIcon');
+    this.qpPromptEl = document.getElementById('qpPrompt');
+    this.qpMsgEl = document.getElementById('qpMsg');
+    this.qpDeleteBtn = document.getElementById('btnQpDelete');
 
     this.safetyCard = document.getElementById('safetyCard');
     this.safetyTitle = document.getElementById('safetyTitle');
@@ -42,6 +53,7 @@ export class AiCopilot {
     this._bindEvents();
     this.loadModels();
     this.loadUsage();
+    this.loadQuickPrompts();
   }
 
   async loadModels() {
@@ -220,9 +232,18 @@ export class AiCopilot {
       this.appendMessage('assistant', 'Conversa reiniciada. Como posso ajudar no seu próximo projeto a laser?');
     };
 
-    document.querySelectorAll('#aiSuggestions .chip').forEach((btn) => {
-      btn.onclick = () => this.sendText(btn.dataset.prompt || '');
-    });
+    const btnQpNew = document.getElementById('btnQpNew');
+    if (btnQpNew) btnQpNew.onclick = () => this._loadQuickPromptIntoForm(null);
+    const btnQpSave = document.getElementById('btnQpSave');
+    if (btnQpSave) btnQpSave.onclick = () => this._saveQuickPrompt();
+    if (this.qpDeleteBtn) this.qpDeleteBtn.onclick = () => this._deleteQuickPrompt();
+    const btnQpReset = document.getElementById('btnQpReset');
+    if (btnQpReset) btnQpReset.onclick = () => this._resetQuickPrompts();
+    if (this.qpModal) {
+      this.qpModal.addEventListener('click', (e) => {
+        if (e.target === this.qpModal) this.qpModal.classList.add('hidden');
+      });
+    }
 
     document.getElementById('btnSafetyConfirm').onclick = async () => {
       if (!this.pendingActionId) return;
@@ -254,6 +275,172 @@ export class AiCopilot {
     }
     if (this.chatExecutorSel) {
       this.chatExecutorSel.onchange = () => this.updateOrchestration({ executorModelId: this.chatExecutorSel.value });
+    }
+  }
+
+  async loadQuickPrompts() {
+    try {
+      const resp = await fetch('/api/ai/quick-prompts');
+      if (resp.ok) {
+        const data = await resp.json();
+        this.quickPrompts = Array.isArray(data.items) ? data.items : [];
+        this.renderQuickPrompts();
+      }
+    } catch { }
+  }
+
+  renderQuickPrompts() {
+    if (!this.suggestionsEl) return;
+    this.suggestionsEl.innerHTML = '';
+
+    for (const item of this.quickPrompts) {
+      const wrap = document.createElement('div');
+      wrap.className = 'chip-wrap';
+
+      const mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = 'chip-main';
+      mainBtn.title = item.prompt || item.title;
+      mainBtn.innerHTML = `${QUICK_PROMPT_ICONS[item.icon] || QUICK_PROMPT_ICONS.sparkles}<span>${escapeHtml(item.title)}</span>`;
+      mainBtn.onclick = () => this.sendText(item.prompt || '');
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'chip-edit';
+      editBtn.title = 'Editar opção rápida';
+      editBtn.textContent = '✎';
+      editBtn.onclick = (e) => {
+        e.stopPropagation();
+        this.openQuickPromptsModal(item.id);
+      };
+
+      wrap.appendChild(mainBtn);
+      wrap.appendChild(editBtn);
+      this.suggestionsEl.appendChild(wrap);
+    }
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'chip chip-add';
+    addBtn.title = 'Adicionar nova opção rápida';
+    addBtn.textContent = '+ Novo';
+    addBtn.onclick = () => this.openQuickPromptsModal(null);
+    this.suggestionsEl.appendChild(addBtn);
+  }
+
+  openQuickPromptsModal(selectedId = null) {
+    if (!this.qpModal) return;
+    this.qpModal.classList.remove('hidden');
+    const selected = selectedId ? this.quickPrompts.find((q) => q.id === selectedId) : null;
+    this._renderQuickPromptsModalList(selected?.id || null);
+    this._loadQuickPromptIntoForm(selected || null);
+  }
+
+  _renderQuickPromptsModalList(activeId) {
+    if (!this.qpListEl) return;
+    this.qpListEl.innerHTML = '';
+    if (!this.quickPrompts.length) {
+      this.qpListEl.innerHTML = '<small class="muted">Nenhum prompt salvo. Crie um abaixo.</small>';
+      return;
+    }
+    for (const item of this.quickPrompts) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `qp-item${item.id === activeId ? ' active' : ''}`;
+      btn.innerHTML =
+        `<span class="qp-item-title">${QUICK_PROMPT_ICONS[item.icon] || QUICK_PROMPT_ICONS.sparkles}${escapeHtml(item.title)}</span>` +
+        `<span class="qp-item-preview">${escapeHtml(item.prompt)}</span>`;
+      btn.onclick = () => {
+        this._renderQuickPromptsModalList(item.id);
+        this._loadQuickPromptIntoForm(item);
+      };
+      this.qpListEl.appendChild(btn);
+    }
+  }
+
+  _loadQuickPromptIntoForm(item) {
+    if (this.qpMsgEl) this.qpMsgEl.textContent = '';
+    if (item) {
+      this.qpIdEl.value = item.id || '';
+      this.qpTitleEl.value = item.title || '';
+      this.qpIconEl.value = item.icon || 'sparkles';
+      this.qpPromptEl.value = item.prompt || '';
+      if (this.qpFormTitleEl) this.qpFormTitleEl.textContent = 'Editar Opção Rápida';
+      if (this.qpDeleteBtn) this.qpDeleteBtn.classList.remove('hidden');
+    } else {
+      this.qpIdEl.value = '';
+      this.qpTitleEl.value = '';
+      this.qpIconEl.value = 'sparkles';
+      this.qpPromptEl.value = '';
+      if (this.qpFormTitleEl) this.qpFormTitleEl.textContent = 'Nova Opção Rápida';
+      if (this.qpDeleteBtn) this.qpDeleteBtn.classList.add('hidden');
+      this._renderQuickPromptsModalList(null);
+      if (this.qpTitleEl) this.qpTitleEl.focus();
+    }
+  }
+
+  async _saveQuickPrompt() {
+    const payload = {
+      id: (this.qpIdEl?.value || '').trim(),
+      title: (this.qpTitleEl?.value || '').trim(),
+      icon: this.qpIconEl?.value || 'sparkles',
+      prompt: (this.qpPromptEl?.value || '').trim()
+    };
+    if (!payload.title || !payload.prompt) {
+      if (this.qpMsgEl) this.qpMsgEl.textContent = 'Preencha título e prompt antes de salvar.';
+      return;
+    }
+    try {
+      const resp = await fetch('/api/ai/quick-prompts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        if (this.qpMsgEl) this.qpMsgEl.textContent = data.error || 'Falha ao salvar.';
+        return;
+      }
+      this.quickPrompts = Array.isArray(data.items) ? data.items : [];
+      this.renderQuickPrompts();
+      const saved = data.item || null;
+      this._renderQuickPromptsModalList(saved?.id || null);
+      this._loadQuickPromptIntoForm(saved);
+      if (this.qpMsgEl) this.qpMsgEl.textContent = '✓ Opção rápida salva!';
+    } catch (err) {
+      if (this.qpMsgEl) this.qpMsgEl.textContent = `Erro: ${err.message}`;
+    }
+  }
+
+  async _deleteQuickPrompt() {
+    const id = (this.qpIdEl?.value || '').trim();
+    if (!id) return;
+    try {
+      const resp = await fetch(`/api/ai/quick-prompts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const data = await resp.json();
+      if (resp.ok && data.ok) {
+        this.quickPrompts = Array.isArray(data.items) ? data.items : [];
+        this.renderQuickPrompts();
+        this._loadQuickPromptIntoForm(null);
+        if (this.qpMsgEl) this.qpMsgEl.textContent = 'Opção removida.';
+      }
+    } catch (err) {
+      if (this.qpMsgEl) this.qpMsgEl.textContent = `Erro: ${err.message}`;
+    }
+  }
+
+  async _resetQuickPrompts() {
+    try {
+      const resp = await fetch('/api/ai/quick-prompts/reset', { method: 'POST' });
+      const data = await resp.json();
+      if (resp.ok && data.ok) {
+        this.quickPrompts = Array.isArray(data.items) ? data.items : [];
+        this.renderQuickPrompts();
+        this._loadQuickPromptIntoForm(null);
+        if (this.qpMsgEl) this.qpMsgEl.textContent = 'Prompts padrão restaurados.';
+      }
+    } catch (err) {
+      if (this.qpMsgEl) this.qpMsgEl.textContent = `Erro: ${err.message}`;
     }
   }
 
@@ -441,6 +628,18 @@ export class AiCopilot {
     this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
   }
 }
+
+const QUICK_PROMPT_ICONS = {
+  tag: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2H2v10l9.29 9.29a1 1 0 0 0 1.42 0l8.58-8.58a1 1 0 0 0 0-1.42L12 2z"/><circle cx="7" cy="7" r="1.5"/></svg>',
+  cut: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M5 12h14"/><rect x="3" y="3" width="18" height="18" rx="3"/></svg>',
+  camera: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>',
+  grid: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>',
+  sparkles: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>',
+  bolt: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+  ruler: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.3 8.7L8.7 21.3a1 1 0 0 1-1.4 0l-4.6-4.6a1 1 0 0 1 0-1.4L15.3 2.7a1 1 0 0 1 1.4 0l4.6 4.6a1 1 0 0 1 0 1.4z"/><path d="M7.5 10.5l2 2"/><path d="M10.5 7.5l2 2"/><path d="M13.5 4.5l2 2"/></svg>',
+  star: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+  flame: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>'
+};
 
 function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

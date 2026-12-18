@@ -26,25 +26,58 @@ public static class ApiRoutes
         {
             var snap = ws.GetSnapshotInfo();
             var segs = ws.Document.Segments;
-            // Limit ultra-dense previews gracefully while keeping fidelity
-            int step = segs.Count > 45000 ? segs.Count / 45000 : 1;
-            var renderSegs = new List<object>(Math.Min(segs.Count, 45000));
-            for (int i = 0; i < segs.Count; i += step)
+            var cutSegs = new List<RenderSegment>();
+            var engraveSegs = new List<RenderSegment>();
+            var travelSegs = new List<RenderSegment>();
+            for (int i = 0; i < segs.Count; i++)
             {
                 var s = segs[i];
-                renderSegs.Add(new
-                {
-                    x1 = Math.Round(s.X1, 3),
-                    y1 = Math.Round(s.Y1, 3),
-                    z1 = Math.Round(s.Z1, 3),
-                    x2 = Math.Round(s.X2, 3),
-                    y2 = Math.Round(s.Y2, 3),
-                    z2 = Math.Round(s.Z2, 3),
-                    p = Math.Round(s.Power01, 2),
-                    k = (int)s.Kind,
-                    c = s.ColorHex
-                });
+                if (s.Kind == SegmentKind.Cut) cutSegs.Add(s);
+                else if (s.Kind == SegmentKind.Engrave) engraveSegs.Add(s);
+                else travelSegs.Add(s);
             }
+
+            static object MapSeg(RenderSegment s) => new
+            {
+                x1 = Math.Round(s.X1, 3),
+                y1 = Math.Round(s.Y1, 3),
+                z1 = Math.Round(s.Z1, 3),
+                x2 = Math.Round(s.X2, 3),
+                y2 = Math.Round(s.Y2, 3),
+                z2 = Math.Round(s.Z2, 3),
+                p = Math.Round(s.Power01, 2),
+                k = (int)s.Kind,
+                c = s.ColorHex
+            };
+
+            // Keep 100% of cut segments and use float-stride subsampling per kind so adjacent G0/G1 pairs never alias
+            const int maxEngrave = 90000;
+            const int maxTravel = 12000;
+            var renderSegs = new List<object>(cutSegs.Count + Math.Min(engraveSegs.Count, maxEngrave) + Math.Min(travelSegs.Count, maxTravel));
+
+            if (travelSegs.Count <= maxTravel)
+            {
+                foreach (var s in travelSegs) renderSegs.Add(MapSeg(s));
+            }
+            else
+            {
+                double stride = travelSegs.Count / (double)maxTravel;
+                for (int i = 0; i < maxTravel; i++)
+                    renderSegs.Add(MapSeg(travelSegs[(int)(i * stride)]));
+            }
+
+            if (engraveSegs.Count <= maxEngrave)
+            {
+                foreach (var s in engraveSegs) renderSegs.Add(MapSeg(s));
+            }
+            else
+            {
+                double stride = engraveSegs.Count / (double)maxEngrave;
+                for (int i = 0; i < maxEngrave; i++)
+                    renderSegs.Add(MapSeg(engraveSegs[(int)(i * stride)]));
+            }
+
+            foreach (var s in cutSegs) renderSegs.Add(MapSeg(s));
 
             return Results.Ok(new
             {
@@ -53,6 +86,7 @@ public static class ApiRoutes
                 bedHeightMm = ws.Settings.Machine.BedHeightMm,
                 cutAroundPolygon = ws.Document.CutAroundPolygon.Select(p => new { x = p.X, y = p.Y }),
                 cutAroundPolygons = ws.Document.CutAroundPolygons.Select(poly => poly.Select(p => new { x = p.X, y = p.Y })),
+                cutAroundInnerCount = ws.Document.CutAroundInnerCount,
                 segments = renderSegs
             });
         });
@@ -107,7 +141,7 @@ public static class ApiRoutes
         {
             if (ws.Machine.IsFraming)
                 await ws.Machine.CancelFramingAsync();
-            ws.PositionOrTransformJob(dto.MoveToX, dto.MoveToY, dto.CenterOnBed, dto.ResetToOrigin, dto.TranslateDx, dto.TranslateDy, dto.RotateDeg, dto.ScaleFactor, dto.TargetWidthMm, dto.TargetHeightMm);
+            ws.PositionOrTransformJob(dto.MoveToX, dto.MoveToY, dto.CenterOnBed, dto.ResetToOrigin, dto.TranslateDx, dto.TranslateDy, dto.RotateDeg, dto.ScaleFactor, dto.TargetWidthMm, dto.TargetHeightMm, dto.KeepAspectRatio);
             return Results.Ok(new { ok = true, snapshot = ws.GetSnapshotInfo() });
         });
 
@@ -141,6 +175,152 @@ public static class ApiRoutes
         {
             if (!cfg.Enabled) ws.DisableCutAround();
             else ws.ApplyCutAround(cfg);
+            return Results.Ok(new { ok = true, snapshot = ws.GetSnapshotInfo() });
+        });
+
+        app.MapGet("/api/cam/cutaround/inner-candidates", (WorkspaceStateService ws) =>
+        {
+            var raw = CutAroundGenerator.DetectInnerCutoutCandidates(ws.Document);
+            var list = raw.Select((poly, idx) =>
+            {
+                double minX = poly.Min(p => p.X), maxX = poly.Max(p => p.X);
+                double minY = poly.Min(p => p.Y), maxY = poly.Max(p => p.Y);
+                double area = 0;
+                for (int i = 0; i < poly.Count; i++)
+                {
+                    var a = poly[i];
+                    var b = poly[(i + 1) % poly.Count];
+                    area += a.X * b.Y - b.X * a.Y;
+                }
+                return new
+                {
+                    index = idx,
+                    points = poly.Select(p => new { x = Math.Round(p.X, 3), y = Math.Round(p.Y, 3) }),
+                    widthMm = Math.Round(maxX - minX, 2),
+                    heightMm = Math.Round(maxY - minY, 2),
+                    areaMm2 = Math.Round(Math.Abs(area) * 0.5, 2),
+                    centerX = Math.Round((minX + maxX) * 0.5, 3),
+                    centerY = Math.Round((minY + maxY) * 0.5, 3)
+                };
+            }).ToList();
+            return Results.Ok(new { ok = true, candidates = list });
+        });
+
+        app.MapPost("/api/cam/cutaround/inner-cut", (AddInnerCutDto dto, WorkspaceStateService ws) =>
+        {
+            var bounds = ws.Document.EngravingBounds.IsValid ? ws.Document.EngravingBounds : ws.Document.DrawingBounds;
+            if (!bounds.IsValid || bounds.Width < 0.2 || bounds.Height < 0.2)
+                return Results.BadRequest(new { ok = false, error = "Carregue um trabalho na mesa antes de marcar cortes internos." });
+
+            var cfg = ws.Document.CutAroundConfig.Clone();
+            if (!cfg.Enabled)
+            {
+                cfg.Enabled = true;
+                cfg.Shape = CutAroundShape.Contour;
+                cfg.MarginMm = 0.0;
+                cfg.SpeedMmMin = 150;
+                cfg.PowerPercent = 98;
+                cfg.Passes = 1;
+                cfg.LaserMode = "M3";
+                cfg.AirAssist = true;
+                cfg.IncludeInnerCuts = false;
+            }
+
+            if (dto.Points is { Count: >= 3 })
+            {
+                double pMinX = dto.Points.Min(p => p.X), pMaxX = dto.Points.Max(p => p.X);
+                double pMinY = dto.Points.Min(p => p.Y), pMaxY = dto.Points.Max(p => p.Y);
+                var normPts = new List<double>(dto.Points.Count * 2);
+                foreach (var p in dto.Points)
+                {
+                    normPts.Add((p.X - bounds.MinX) / bounds.Width);
+                    normPts.Add((p.Y - bounds.MinY) / bounds.Height);
+                }
+                cfg.ManualInnerCuts.Add(new ManualInnerCut
+                {
+                    Id = Guid.NewGuid().ToString("N")[..8],
+                    Shape = InnerCutShape.Polygon,
+                    NormX = ((pMinX + pMaxX) * 0.5 - bounds.MinX) / bounds.Width,
+                    NormY = ((pMinY + pMaxY) * 0.5 - bounds.MinY) / bounds.Height,
+                    NormWidth = Math.Max(0.003, (pMaxX - pMinX) / bounds.Width),
+                    NormHeight = Math.Max(0.003, (pMaxY - pMinY) / bounds.Height),
+                    NormPoints = normPts
+                });
+            }
+            else
+            {
+                double x0 = Math.Min(dto.MinX, dto.MaxX);
+                double x1 = Math.Max(dto.MinX, dto.MaxX);
+                double y0 = Math.Min(dto.MinY, dto.MaxY);
+                double y1 = Math.Max(dto.MinY, dto.MaxY);
+                if (x1 - x0 < 0.3 || y1 - y0 < 0.3)
+                    return Results.BadRequest(new { ok = false, error = "Área desenhada muito pequena." });
+
+                cfg.ManualInnerCuts.Add(new ManualInnerCut
+                {
+                    Id = Guid.NewGuid().ToString("N")[..8],
+                    Shape = dto.Shape,
+                    NormX = ((x0 + x1) * 0.5 - bounds.MinX) / bounds.Width,
+                    NormY = ((y0 + y1) * 0.5 - bounds.MinY) / bounds.Height,
+                    NormWidth = (x1 - x0) / bounds.Width,
+                    NormHeight = (y1 - y0) / bounds.Height,
+                    CornerRadiusMm = dto.CornerRadiusMm
+                });
+            }
+
+            ws.ApplyCutAround(cfg);
+            return Results.Ok(new { ok = true, innerCutoutCount = ws.Document.CutAroundInnerCount, snapshot = ws.GetSnapshotInfo() });
+        });
+
+        app.MapPost("/api/cam/cutaround/inner-cut/toggle-at", (ToggleInnerCutAtDto dto, WorkspaceStateService ws) =>
+        {
+            var bounds = ws.Document.EngravingBounds.IsValid ? ws.Document.EngravingBounds : ws.Document.DrawingBounds;
+            if (!bounds.IsValid)
+                return Results.Ok(new { ok = true, action = "none", snapshot = ws.GetSnapshotInfo() });
+
+            var cfg = ws.Document.CutAroundConfig.Clone();
+            int removeIdx = -1;
+            for (int i = cfg.ManualInnerCuts.Count - 1; i >= 0; i--)
+            {
+                var c = cfg.ManualInnerCuts[i];
+                double halfW = Math.Max(0.25, c.NormWidth * bounds.Width * 0.5);
+                double halfH = Math.Max(0.25, c.NormHeight * bounds.Height * 0.5);
+                double cx = bounds.MinX + c.NormX * bounds.Width;
+                double cy = bounds.MinY + c.NormY * bounds.Height;
+                if (dto.X >= cx - halfW - 0.5 && dto.X <= cx + halfW + 0.5 &&
+                    dto.Y >= cy - halfH - 0.5 && dto.Y <= cy + halfH + 0.5)
+                {
+                    removeIdx = i;
+                    break;
+                }
+            }
+
+            if (removeIdx >= 0)
+            {
+                cfg.ManualInnerCuts.RemoveAt(removeIdx);
+                if (ws.Document.HasCutAround)
+                    ws.ApplyCutAround(cfg);
+                return Results.Ok(new { ok = true, action = "removed", snapshot = ws.GetSnapshotInfo() });
+            }
+
+            return Results.Ok(new { ok = true, action = "none", snapshot = ws.GetSnapshotInfo() });
+        });
+
+        app.MapDelete("/api/cam/cutaround/inner-cut/{id}", (string id, WorkspaceStateService ws) =>
+        {
+            var cfg = ws.Document.CutAroundConfig.Clone();
+            cfg.ManualInnerCuts.RemoveAll(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (ws.Document.HasCutAround)
+                ws.ApplyCutAround(cfg);
+            return Results.Ok(new { ok = true, snapshot = ws.GetSnapshotInfo() });
+        });
+
+        app.MapDelete("/api/cam/cutaround/inner-cuts", (WorkspaceStateService ws) =>
+        {
+            var cfg = ws.Document.CutAroundConfig.Clone();
+            cfg.ManualInnerCuts.Clear();
+            if (ws.Document.HasCutAround)
+                ws.ApplyCutAround(cfg);
             return Results.Ok(new { ok = true, snapshot = ws.GetSnapshotInfo() });
         });
 
@@ -491,6 +671,59 @@ public static class ApiRoutes
             return Results.Ok(new { ok = true, usage = agent.GetUsageStats() });
         });
 
+        app.MapGet("/api/ai/quick-prompts", (AppSettings settings) =>
+            Results.Ok(new { items = settings.QuickPrompts }));
+
+        app.MapPost("/api/ai/quick-prompts", (QuickPromptItem dto, AppSettings settings) =>
+        {
+            var title = (dto.Title ?? string.Empty).Trim();
+            var prompt = (dto.Prompt ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(prompt))
+                return Results.BadRequest(new { ok = false, error = "Título e prompt são obrigatórios." });
+
+            var icon = string.IsNullOrWhiteSpace(dto.Icon) ? "sparkles" : dto.Icon.Trim().ToLowerInvariant();
+            QuickPromptItem saved;
+            var existingIdx = !string.IsNullOrWhiteSpace(dto.Id)
+                ? settings.QuickPrompts.FindIndex(q => string.Equals(q.Id, dto.Id.Trim(), StringComparison.OrdinalIgnoreCase))
+                : -1;
+
+            if (existingIdx >= 0)
+            {
+                saved = settings.QuickPrompts[existingIdx];
+                saved.Title = title;
+                saved.Prompt = prompt;
+                saved.Icon = icon;
+            }
+            else
+            {
+                saved = new QuickPromptItem
+                {
+                    Id = Guid.NewGuid().ToString("N")[..8],
+                    Title = title,
+                    Prompt = prompt,
+                    Icon = icon
+                };
+                settings.QuickPrompts.Add(saved);
+            }
+
+            settings.Save();
+            return Results.Ok(new { ok = true, item = saved, items = settings.QuickPrompts });
+        });
+
+        app.MapDelete("/api/ai/quick-prompts/{id}", (string id, AppSettings settings) =>
+        {
+            var removed = settings.QuickPrompts.RemoveAll(q => string.Equals(q.Id, id, StringComparison.OrdinalIgnoreCase)) > 0;
+            if (removed) settings.Save();
+            return Results.Ok(new { ok = true, deleted = removed, items = settings.QuickPrompts });
+        });
+
+        app.MapPost("/api/ai/quick-prompts/reset", (AppSettings settings) =>
+        {
+            settings.QuickPrompts = AppSettings.CreateDefaultQuickPrompts();
+            settings.Save();
+            return Results.Ok(new { ok = true, items = settings.QuickPrompts });
+        });
+
         app.MapGet("/api/ai/models", async (IGeminiClient gemini, AppSettings settings, CancellationToken ct) =>
             await ListModelsForKeyAsync(null, gemini, settings, ct));
 
@@ -558,7 +791,10 @@ public static class ApiRoutes
         });
     }
 
-    public sealed record TransformRequestDto(double? MoveToX, double? MoveToY, bool CenterOnBed, bool ResetToOrigin, double? TranslateDx, double? TranslateDy, double? RotateDeg, double? ScaleFactor, double? TargetWidthMm = null, double? TargetHeightMm = null);
+    public sealed record TransformRequestDto(double? MoveToX, double? MoveToY, bool CenterOnBed, bool ResetToOrigin, double? TranslateDx, double? TranslateDy, double? RotateDeg, double? ScaleFactor, double? TargetWidthMm = null, double? TargetHeightMm = null, bool KeepAspectRatio = true);
+    public sealed record Point2Dto(double X, double Y);
+    public sealed record AddInnerCutDto(InnerCutShape Shape, double MinX, double MinY, double MaxX, double MaxY, double CornerRadiusMm = 0, List<Point2Dto>? Points = null);
+    public sealed record ToggleInnerCutAtDto(double X, double Y);
     public sealed record CuttingTestDto(int MinSpeed, int MaxSpeed, int Steps, int PowerPct, int Passes);
     public sealed record ConnectRequestDto(string? Mode, string? PortOrHost, int Port, int BaudRate, string? Firmware);
     public sealed record JogDto(double Dx, double Dy, double Dz, int Feed);

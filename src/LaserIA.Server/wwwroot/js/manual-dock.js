@@ -215,19 +215,44 @@ export class ManualDock {
               <option value="4" ${ca.shape === 4 ? 'selected' : ''}>Contorno Real (Clipper)</option>
             </select>
           </label>
-          <label>Margem (mm): <input type="number" step="0.5" id="caMargin" value="${ca.marginMm ?? 2}" /></label>
+          <label>Margem (mm): <input type="number" step="0.2" min="0" id="caMargin" value="${ca.marginMm ?? 0}" /></label>
           <label>Velocidade (mm/min): <input type="number" id="caSpeed" value="${ca.speedMmMin ?? 200}" /></label>
           <label>Potência (%): <input type="number" id="caPower" value="${ca.powerPercent ?? 95}" /></label>
           <label>Passadas: <input type="number" id="caPasses" value="${ca.passes ?? 1}" /></label>
           <label>Z-Step (mm): <input type="number" step="0.2" id="caZStep" value="${ca.zStepMm ?? 0}" /></label>
           <label>Agrupar lacunas até (mm): <input type="number" step="0.5" min="0" max="20" id="caMergeGap" value="${ca.partMergeGapMm ?? 0}" /></label>
+          <label>Área mín. interno (mm², 0=auto): <input type="number" step="0.5" min="0" max="5000" id="caMinInnerArea" value="${ca.minInnerCutAreaMm2 ?? 0}" /></label>
         </div>
-        <div class="inline-row">
+        <div class="inline-row" style="flex-wrap:wrap">
           <label class="inline-check"><input type="checkbox" id="caSeparateParts" ${ca.separateParts !== false ? 'checked' : ''} /> Separar peças individuais</label>
+          <label class="inline-check"><input type="checkbox" id="caIncludeInnerCuts" ${ca.includeInnerCuts === true ? 'checked' : ''} /> Detectar cortes internos automaticamente (opcional)</label>
           <label class="inline-check"><input type="checkbox" id="caAir" ${ca.airAssist !== false ? 'checked' : ''} /> Air Assist (M8/M9)</label>
         </div>
-        <button class="btn btn-primary" id="btnApplyCutAround">Aplicar Corte em Volta</button>
+        ${(ca.manualInnerCuts?.length ? `
+          <div class="form-card" style="padding:7px">
+            <strong style="font-size:11px;color:#fb7185">Cortes internos selecionados (${ca.manualInnerCuts.length})</strong>
+            ${ca.manualInnerCuts.map((c) => `
+              <div class="inline-row" style="justify-content:space-between;font-size:11px">
+                <span class="mono">${c.shape === 1 ? '◯ Círculo' : (c.shape === 3 ? '◆ Polígono' : '▭ Retângulo')} X${Math.round(c.normX * 100)}% Y${Math.round(c.normY * 100)}% (${Math.round(c.normWidth * 100)}×${Math.round(c.normHeight * 100)}%)</span>
+                <button type="button" class="btn btn-xs btn-ghost ca-del-inner" data-id="${c.id}">✕</button>
+              </div>`).join('')}
+          </div>` : '')}
+        <div class="inline-row">
+          <button type="button" class="btn btn-xs btn-ghost" id="btnDockDrawInnerCut">✂️ Selecionar / Inserir</button>
+          <button class="btn btn-primary" id="btnApplyCutAround" style="flex:1">Aplicar Corte em Volta</button>
+        </div>
       </div>`;
+
+    const btnDraw = document.getElementById('btnDockDrawInnerCut');
+    if (btnDraw) btnDraw.onclick = () => this.app.setInnerCutDrawMode?.(true);
+
+    this.bodyEl.querySelectorAll('.ca-del-inner').forEach((btn) => {
+      btn.onclick = async () => {
+        await fetch(`/api/cam/cutaround/inner-cut/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
+        await this.app.refreshWorkspace();
+        this._renderCutAround();
+      };
+    });
 
     document.getElementById('btnApplyCutAround').onclick = async () => {
       const payload = {
@@ -240,7 +265,10 @@ export class ManualDock {
         zStepMm: Number(document.getElementById('caZStep').value),
         airAssist: document.getElementById('caAir').checked,
         separateParts: document.getElementById('caSeparateParts').checked,
+        includeInnerCuts: document.getElementById('caIncludeInnerCuts').checked,
+        minInnerCutAreaMm2: Number(document.getElementById('caMinInnerArea').value) || 0,
         partMergeGapMm: Number(document.getElementById('caMergeGap').value) || 0,
+        manualInnerCuts: ca.manualInnerCuts || [],
         laserMode: 'M3'
       };
       await fetch('/api/cam/cutaround', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });

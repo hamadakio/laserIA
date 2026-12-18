@@ -4,6 +4,7 @@ using LaserIA.Cam.Vector;
 using LaserIA.Camera;
 using LaserIA.Core.GCode;
 using LaserIA.Core.Layers;
+using LaserIA.Core.Materials;
 using LaserIA.Core.Settings;
 using LaserIA.Machine.Controller;
 
@@ -19,6 +20,7 @@ public sealed class WorkspaceStateService : IWorkspaceContext
     private int _imgWidthPx;
     private int _imgHeightPx;
     private RasterJobRequest? _lastRasterConfig;
+    private double _userRotationDeg;
 
     private string? _activeVectorText;
     private string? _activeVectorName;
@@ -78,8 +80,9 @@ public sealed class WorkspaceStateService : IWorkspaceContext
             _imgHeightPx = h;
             _activeVectorText = null;
             _activeVectorName = null;
-            // Reset raster config for every newly uploaded image so stale settings never bleed across jobs
+            // Reset raster config & rotation for every newly uploaded image so stale settings never bleed across jobs
             _lastRasterConfig = new RasterJobRequest { MaxPwm = Settings.Machine.MaxPwm };
+            _userRotationDeg = 0.0;
         }
 
         if (autoBuildInitialEngraving)
@@ -134,12 +137,20 @@ public sealed class WorkspaceStateService : IWorkspaceContext
         }
 
         var result = RasterGCodeGenerator.Generate(imgBytes, req);
-        var cmds = GCodeParser.ParseLines(result.GCode.Split('\n'), "C01", "#38BDF8", GCodeStepKind.Engraving);
+        bool isVectorCut = req.Tool is RasterToolMode.Vectorize or RasterToolMode.Centerline &&
+                           string.Equals(req.LaserMode?.Trim(), "M3", StringComparison.OrdinalIgnoreCase);
+        var colorHex = isVectorCut ? "#F97316" : "#38BDF8";
+        var cmds = GCodeParser.ParseLines(result.GCode.Split('\n'), isVectorCut ? "CUT" : "C01", colorHex, GCodeStepKind.Engraving);
         var name = _activeImageName ?? "Imagem Raster";
 
         lock (_lock)
         {
             Document.LoadBaseCommands(cmds, name, Settings.Machine.MaxPwm);
+            if (Math.Abs(_userRotationDeg) > 1e-4)
+            {
+                Document.RotateDegrees(_userRotationDeg, Settings.Machine.MaxPwm);
+                Document.MoveOriginTo(req.OffsetXMm, req.OffsetYMm, Settings.Machine.MaxPwm);
+            }
             if (prevCut != null)
                 CutAroundGenerator.ApplyToDocument(Document, prevCut, Settings.Machine.MaxPwm);
         }
@@ -162,6 +173,7 @@ public sealed class WorkspaceStateService : IWorkspaceContext
             _activeImageBytes = null;
             _activeImageName = null;
             _layers = result.Layers.Select(l => l.Clone()).ToList();
+            _userRotationDeg = 0.0;
             Document.LoadBaseCommands(result.Commands, fileName, Settings.Machine.MaxPwm);
         }
 
@@ -221,17 +233,26 @@ public sealed class WorkspaceStateService : IWorkspaceContext
         bool centerOnBed, bool resetToOrigin,
         double? translateDx, double? translateDy,
         double? rotateDeg, double? scaleFactor,
-        double? targetWidthMm = null, double? targetHeightMm = null)
+        double? targetWidthMm = null, double? targetHeightMm = null,
+        bool keepAspectRatio = true)
     {
         lock (_lock)
         {
             if (Document.IsEmpty) return;
+            var prevBounds = Document.EngravingBounds.IsValid ? Document.EngravingBounds : Document.DrawingBounds;
+            bool didScale = targetWidthMm.HasValue || targetHeightMm.HasValue || scaleFactor.HasValue;
+            CutAroundConfig? prevCut = Document.HasCutAround ? Document.CutAroundConfig.Clone() : null;
+            bool hasRaster = _activeImageBytes != null && _lastRasterConfig != null;
+
             if (targetWidthMm.HasValue || targetHeightMm.HasValue)
-                Document.ResizeToDimensions(targetWidthMm, targetHeightMm, Settings.Machine.MaxPwm);
+                Document.ResizeToDimensions(targetWidthMm, targetHeightMm, Settings.Machine.MaxPwm, keepAspectRatio);
             if (scaleFactor.HasValue)
                 Document.ScaleUniform(scaleFactor.Value, Settings.Machine.MaxPwm);
             if (rotateDeg.HasValue && Math.Abs(rotateDeg.Value) > 1e-4)
+            {
                 Document.RotateDegrees(rotateDeg.Value, Settings.Machine.MaxPwm);
+                _userRotationDeg = (_userRotationDeg + rotateDeg.Value) % 360.0;
+            }
             if (centerOnBed)
                 Document.CenterOnBed(Settings.Machine.BedWidthMm, Settings.Machine.BedHeightMm, Settings.Machine.MaxPwm);
             if (resetToOrigin)
@@ -243,6 +264,51 @@ public sealed class WorkspaceStateService : IWorkspaceContext
             }
             if (translateDx.HasValue || translateDy.HasValue)
                 Document.Translate(translateDx ?? 0, translateDy ?? 0, Settings.Machine.MaxPwm);
+
+            // Keep _lastRasterConfig synced with user placement & size so reconfiguring never resets position or dimensions
+            var newBounds = Document.EngravingBounds.IsValid ? Document.EngravingBounds : Document.DrawingBounds;
+            if (_lastRasterConfig != null && newBounds.IsValid)
+            {
+                _lastRasterConfig.OffsetXMm = newBounds.MinX;
+                _lastRasterConfig.OffsetYMm = newBounds.MinY;
+                if (Math.Abs(_userRotationDeg) < 1e-4)
+                {
+                    _lastRasterConfig.WidthMm = newBounds.Width;
+                    _lastRasterConfig.HeightMm = newBounds.Height;
+                }
+                else if (prevBounds.IsValid && prevBounds.Width > 0.01 && prevBounds.Height > 0.01 && didScale)
+                {
+                    double sx = newBounds.Width / prevBounds.Width;
+                    double sy = newBounds.Height / prevBounds.Height;
+                    if (_lastRasterConfig.WidthMm > 0) _lastRasterConfig.WidthMm *= sx;
+                    if (_lastRasterConfig.HeightMm > 0) _lastRasterConfig.HeightMm *= sy;
+                }
+            }
+
+            if (didScale && hasRaster)
+            {
+                // Regenerate crisp full-density raster scanlines at the new physical size instead of stretching sparse lines
+                var req = _lastRasterConfig!;
+                req.MaxPwm = Settings.Machine.MaxPwm;
+                var result = RasterGCodeGenerator.Generate(_activeImageBytes!, req);
+                bool isVectorCut = req.Tool is RasterToolMode.Vectorize or RasterToolMode.Centerline &&
+                                   string.Equals(req.LaserMode?.Trim(), "M3", StringComparison.OrdinalIgnoreCase);
+                var colorHex = isVectorCut ? "#F97316" : "#38BDF8";
+                var cmds = GCodeParser.ParseLines(result.GCode.Split('\n'), isVectorCut ? "CUT" : "C01", colorHex, GCodeStepKind.Engraving);
+                var name = _activeImageName ?? "Imagem Raster";
+
+                Document.LoadBaseCommands(cmds, name, Settings.Machine.MaxPwm);
+                if (Math.Abs(_userRotationDeg) > 1e-4)
+                    Document.RotateDegrees(_userRotationDeg, Settings.Machine.MaxPwm);
+                if (newBounds.IsValid)
+                    Document.MoveOriginTo(newBounds.MinX, newBounds.MinY, Settings.Machine.MaxPwm);
+                if (prevCut != null)
+                    CutAroundGenerator.ApplyToDocument(Document, prevCut, Settings.Machine.MaxPwm);
+            }
+            else if (didScale && prevCut != null)
+            {
+                CutAroundGenerator.ApplyToDocument(Document, prevCut, Settings.Machine.MaxPwm);
+            }
         }
 
         WorkspaceChanged?.Invoke();
@@ -252,6 +318,7 @@ public sealed class WorkspaceStateService : IWorkspaceContext
     {
         lock (_lock)
         {
+            _userRotationDeg = 0.0;
             Document.LoadFromText(gcode, jobName, Settings.Machine.MaxPwm);
         }
         WorkspaceChanged?.Invoke();
@@ -261,6 +328,7 @@ public sealed class WorkspaceStateService : IWorkspaceContext
     {
         lock (_lock)
         {
+            _userRotationDeg = 0.0;
             Document.LoadBaseCommands(commands, jobName, Settings.Machine.MaxPwm);
         }
         WorkspaceChanged?.Invoke();
@@ -274,6 +342,7 @@ public sealed class WorkspaceStateService : IWorkspaceContext
             _activeImageName = null;
             _activeVectorText = null;
             _activeVectorName = null;
+            _userRotationDeg = 0.0;
             Document.Clear();
         }
         WorkspaceChanged?.Invoke();

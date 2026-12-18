@@ -50,7 +50,7 @@ public static class AiToolRegistry
             ["circle_mask"] = Prop("boolean", "Aplicar recorte circular."),
             ["rotate_deg"] = Prop("integer", "0, 90, 180 ou 270.")
         }, Array.Empty<string>())),
-        Tool("configure_image_engraving", "Configura e gera no preview da mesa a gravação da imagem ativa (Line2Line, Dithering, Vectorize ou Centerline).", Obj(new()
+        Tool("configure_image_engraving", "Configura e gera no preview da mesa a gravação OU corte vetorial da imagem ativa (Line2Line, Dithering, Vectorize ou Centerline). Para imagem SOMENTE DE CORTE ('só corte'), use tool='Vectorize', laser_mode='M3', speed_mm_min=150, max_power_pct=98, passes=1, air_assist=true, preserve_cut_around=false, e OMITA width_mm/height_mm/offset_x_mm/offset_y_mm se o usuário não pediu para redimensionar ou mover.", Obj(new()
         {
             ["speed_mm_min"] = Prop("integer", "Velocidade mm/min."),
             ["max_power_pct"] = Prop("integer", "Potência máxima % (1..100)."),
@@ -88,7 +88,7 @@ public static class AiToolRegistry
         {
             ["enabled"] = Prop("boolean", "true para habilitar, false para desabilitar."),
             ["shape"] = Prop("string", "Rectangle, RoundedRectangle, Circle, Ellipse ou Contour."),
-            ["margin_mm"] = Prop("number", "Margem ao redor em mm (0 = justo; 1 cm = 10 mm)."),
+            ["margin_mm"] = Prop("number", "Margem ao redor em mm (0 = corte justo/exato para encaixes (padrão); 1 cm = 10 mm)."),
             ["margin_cm"] = Prop("number", "Margem ao redor em centímetros (alternativa a margin_mm)."),
             ["corner_radius_mm"] = Prop("number", "Raio de canto (RoundedRectangle)."),
             ["speed_mm_min"] = Prop("integer", "Velocidade de corte mm/min."),
@@ -98,7 +98,28 @@ public static class AiToolRegistry
             ["z_step_mm"] = Prop("number", "Descida Z por passada."),
             ["air_assist"] = Prop("boolean", "Air assist M8/M9."),
             ["separate_parts"] = Prop("boolean", "Se true (padrão), detecta espaços em branco e corta cada peça/caractere separadamente; se false, une tudo em uma única peça."),
-            ["part_merge_gap_mm"] = Prop("number", "Distância máxima em mm para agrupar traços próximos da mesma peça (ex: 2.0 para agrupar radicais de um kanji mantendo caracteres separados; 0 = automático).")
+            ["part_merge_gap_mm"] = Prop("number", "Distância máxima em mm para agrupar traços próximos da mesma peça (ex: 2.0 para agrupar radicais de um kanji mantendo caracteres separados; 0 = automático)."),
+            ["include_inner_cuts"] = Prop("boolean", "Se true (padrão no Contour), detecta e corta também recortes internos/rasgos de encaixe/furos (cortados ANTES do contorno externo)."),
+            ["min_inner_cut_area_mm2"] = Prop("number", "Área mínima em mm² para detectar recortes internos (0 = automático proporcional ao tamanho da peça; ou valor explícito em mm²)."),
+            ["clear_manual_inner_cuts"] = Prop("boolean", "Se true, limpa recortes internos manuais antes de aplicar."),
+            ["add_inner_cuts"] = new Dictionary<string, object>
+            {
+                ["type"] = "array",
+                ["description"] = "Lista opcional de recortes internos manuais (furos, janelas, rasgos de encaixe). Aceita coordenadas normalizadas em porcentagem relativa à caixa da peça (x_pct/y_pct/width_pct/height_pct de 0 a 100, y_pct=0 embaixo e 100 em cima) OU coordenadas exatas em mm (center_x_mm, center_y_mm, width_mm, height_mm, diameter_mm).",
+                ["items"] = Obj(new()
+                {
+                    ["shape"] = Prop("string", "Rectangle, Circle ou RoundedRectangle."),
+                    ["x_pct"] = Prop("number", "Centro X em % da largura da peça (0..100)."),
+                    ["y_pct"] = Prop("number", "Centro Y em % da altura da peça (0=base..100=topo)."),
+                    ["width_pct"] = Prop("number", "Largura em % da largura da peça (0..100)."),
+                    ["height_pct"] = Prop("number", "Altura em % da altura da peça (0..100)."),
+                    ["center_x_mm"] = Prop("number", "Centro X absoluto na mesa em mm."),
+                    ["center_y_mm"] = Prop("number", "Centro Y absoluto na mesa em mm."),
+                    ["width_mm"] = Prop("number", "Largura em mm."),
+                    ["height_mm"] = Prop("number", "Altura em mm."),
+                    ["diameter_mm"] = Prop("number", "Diâmetro em mm (para Circle).")
+                }, Array.Empty<string>())
+            }
         }, new[] { "enabled" })),
         Tool("position_transform_job", "Move, centraliza na mesa, leva à origem (0,0), translada, rotaciona ou redimensiona proporcionalmente o trabalho atual (aceita medidas em mm ou cm; 1 cm = 10 mm).", Obj(new()
         {
@@ -115,7 +136,8 @@ public static class AiToolRegistry
             ["target_width_mm"] = Prop("number", "Redimensionar proporcionalmente para esta largura exata em mm."),
             ["target_width_cm"] = Prop("number", "Redimensionar proporcionalmente para esta largura exata em cm."),
             ["target_height_mm"] = Prop("number", "Redimensionar proporcionalmente para esta altura exata em mm."),
-            ["target_height_cm"] = Prop("number", "Redimensionar proporcionalmente para esta altura exata em cm.")
+            ["target_height_cm"] = Prop("number", "Redimensionar proporcionalmente para esta altura exata em cm."),
+            ["keep_aspect_ratio"] = Prop("boolean", "Manter proporção ao redimensionar (padrão true).")
         }, Array.Empty<string>())),
         Tool("create_quick_shape", "Cria forma vetorial rápida (Rectangle, Circle, Polygon, Star ou Text) com grade opcional N×M (1 cm = 10 mm).", Obj(new()
         {

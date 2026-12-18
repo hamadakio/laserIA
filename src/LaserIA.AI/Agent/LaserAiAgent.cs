@@ -457,7 +457,7 @@ public sealed class LaserAiAgent
         sb.Append(BuildSystemPrompt(planText: null));
         sb.AppendLine();
         sb.AppendLine("MODO PLANEJADOR (SEM EXECUÇÃO DIRETA):");
-        sb.AppendLine("Produza apenas um plano numerado conciso (máximo 10 linhas) dizendo exatamente quais ferramentas chamar e com quais parâmetros numéricos exatos (em mm, mm/min, %, passes, cross_hatch, separate_parts, part_merge_gap_mm, margin_mm). Não escreva resposta longa ao usuário.");
+        sb.AppendLine("Produza apenas um plano numerado conciso (máximo 10 linhas) dizendo exatamente quais ferramentas chamar e com quais parâmetros numéricos exatos (em mm, mm/min, %, passes, cross_hatch, separate_parts, part_merge_gap_mm, margin_mm). Para imagem SOMENTE DE CORTE, priorize tool='Vectorize', M3, 150 mm/min, 98%, passes=1, air_assist=true, preserve_cut_around=false e mantenha tamanho/posição existentes. Não escreva resposta longa ao usuário.");
         return sb.ToString();
     }
 
@@ -490,8 +490,8 @@ public sealed class LaserAiAgent
             var ca = snap.CutAround;
             sb.AppendLine(ca.Enabled
                 ? string.Format(CultureInfo.InvariantCulture,
-                    "  * CutAround ATIVO: Formato={0} | SeparateParts={1} | PartMergeGapMm={2:0.#} | Peças={3} | Margem={4:0.#}mm | Vel={5}mm/min | Pot={6}% | Passadas={7}",
-                    ca.Shape, ca.SeparateParts, ca.PartMergeGapMm, _ws.Document.CutAroundPolygons.Count, ca.MarginMm, ca.SpeedMmMin, ca.PowerPercent, ca.Passes)
+                    "  * CutAround ATIVO: Formato={0} | SeparateParts={1} | PartMergeGapMm={2:0.#} | Internos={3} | Peças={4} | Margem={5:0.#}mm | Vel={6}mm/min | Pot={7}% | Passadas={8}",
+                    ca.Shape, ca.SeparateParts, ca.PartMergeGapMm, _ws.Document.CutAroundInnerCount, Math.Max(0, _ws.Document.CutAroundPolygons.Count - _ws.Document.CutAroundInnerCount), ca.MarginMm, ca.SpeedMmMin, ca.PowerPercent, ca.Passes)
                 : "  * CutAround: Desligado");
         }
         if (snap.LastRasterConfig != null)
@@ -516,9 +516,10 @@ public sealed class LaserAiAgent
         sb.AppendLine("1. Ao citar um material (MDF, compensado, acrílico, couro, etc.), chame 'list_materials' primeiro para consultar os parâmetros e aprendizados locais.");
         sb.AppendLine("2. NUNCA diga que alterou velocidade, potência, passadas, baixo relevo ou corte sem antes chamar a ferramenta correspondente e receber 'ok: true' NESTE turno. Cite exatamente os números retornados pela ferramenta.");
         sb.AppendLine("3. Para gravação em 'baixo relevo' / profunda: chame 'configure_image_engraving' com velocidade mais baixa (ex: 800-1800 mm/min), potência alta (ex: 75-95%), passes de 2 a 4, cross_hatch=true e air_assist=true (e z_step_mm se o usuário pedir descida de foco/Z).");
-        sb.AppendLine("4. Para peças separadas ou vários caracteres/palavras na mesma imagem (ex: kanjis, letras, adesivos separados por espaço em branco): chame 'configure_cut_around' com shape='Contour' e separate_parts=true. Se um caractere tiver traços próximos que devem ficar juntos na mesma peça (como radicais de kanji), use part_merge_gap_mm entre 1.5 e 3.0 mm.");
+        sb.AppendLine("4. Para peças separadas ou vários caracteres/palavras na mesma imagem (ex: kanjis, letras, adesivos separados por espaço em branco): chame 'configure_cut_around' com shape='Contour', separate_parts=true, include_inner_cuts=false (evite auto-corte cego em detalhes decorativos/letras como '0' e '6'!) e margin_mm=0 (corte justo/exato para encaixes; só use margin_mm > 0 se o usuário pedir borda externa estilo adesivo). Quando o usuário quiser cortes internos específicos (rasgos de encaixe, furos, janelas), adicione-os explicitamente via 'add_inner_cuts' (com x_pct/y_pct/width_pct/height_pct ou coordenadas em mm) ou oriente-o a clicar no botão '✂️ Cortes Internos' da barra inferior para selecionar áreas candidatas ou inserir retângulo/círculo diretamente sobre a imagem. Se um caractere tiver traços próximos que devem ficar juntos na mesma peça (como radicais de kanji), use part_merge_gap_mm entre 1.5 e 3.0 mm.");
         sb.AppendLine("5. Se o usuário pedir para criar chaveiro/tag/plaquinha por texto, use 'create_custom_craft' (aplicando velocidades/potências do material citado).");
-        sb.AppendLine("6. Para gravar uma imagem e cortar em volta: chame 'configure_image_engraving' (M4) e depois 'configure_cut_around' (M3). Explique que a ordem é 1º Gravação -> 2º Corte.");
+        sb.AppendLine("6. Para gravar uma imagem e cortar em volta: chame 'configure_image_engraving' (M4) e depois 'configure_cut_around' (M3, margin_mm=0 por padrão e include_inner_cuts=false salvo se o usuário pedir explicitamente detecção automática). Explique que a ordem é 1º Gravação -> 2º Cortes internos (se adicionados) -> 3º Corte externo.");
+        sb.AppendLine("6b. IMAGEM SOMENTE DE CORTE (SEM GRAVAÇÃO): Quando o usuário pedir apenas corte (sem gravação), priorize 'configure_image_engraving' com tool='Vectorize', laser_mode='M3', speed_mm_min=150, max_power_pct=98, passes=1, air_assist=true, preserve_cut_around=false (salvo se o usuário especificar outros valores). NÃO faça gravação Line2Line/Dithering antes, NÃO chame 'configure_cut_around' por cima (para não cortar 2 vezes) e NÃO altere o tamanho nem a posição já colocados na mesa (omita width_mm/height_mm/offset_x_mm/offset_y_mm e não chame position_transform_job se o usuário não pediu para mover ou redimensionar).");
         sb.AppendLine("7. Se o usuário pedir para olhar a mesa ou posicionar sobre uma peça física visível, chame 'capture_camera_view' e use as coordenadas da imagem calibrada.");
         sb.AppendLine("8. Se o usuário relatar que um corte/gravação ficou claro, escuro ou não cortou, use 'record_material_feedback' para aprender e ajustar o preset.");
         sb.AppendLine("9. CONVERSÃO DE MEDIDAS (OBRIGATÓRIO): 1 cm = 10 mm e 1 pol = 25,4 mm. Sempre que o usuário informar medidas em cm ou pol, converta exatamente antes de chamar as ferramentas (ou use os campos *_cm). Se o usuário especificar apenas ALTURA, passe somente height_mm/height_cm (sem width_mm conflitante) para manter a proporção. Sempre informe o tamanho final em mm e cm.");
