@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LaserIA — Estúdio Laser AI-First</title>
+  <link rel="stylesheet" href="/css/studio.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOPBAR -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">⚡</span>
+        <span class="brand-name">LaserIA</span>
+        <span class="brand-sub">AI-First CNC Studio</span>
+      </div>
+
+      <div class="machine-pill" id="machinePill">
+        <span class="dot offline" id="connDot"></span>
+        <span id="connLabel">Desconectado</span>
+        <span class="sep">•</span>
+        <span id="coordsLabel" class="mono">X:0.0 Y:0.0 Z:0.0</span>
+      </div>
+
+      <div class="job-progress-pill hidden" id="jobProgressPill">
+        <div class="progress-bar-bg"><div class="progress-bar-fill" id="jobProgressBar"></div></div>
+        <span id="jobProgressText" class="mono">0%</span>
+        <button class="btn btn-xs" id="btnPauseResume" title="Pausar/Retomar">⏸</button>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn btn-ghost" id="btnQuickEmulator" title="Conectar ao Emulador GRBL Virtual">🧪 Emulador</button>
+        <button class="btn btn-ghost" id="btnOpenCameraModal" title="Conectar Câmera do Celular via QR Code">📷 Câmera QR</button>
+        <button class="btn btn-ghost" id="btnOpenSettingsModal" title="Configurar Gemini API e Máquina">⚙ API & Máquina</button>
+        <button class="btn btn-danger" id="btnEmergencyStop" title="PARADA DE EMERGÊNCIA (ESC)">🛑 STOP</button>
+      </div>
+    </header>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="main-grid">
+      <!-- LEFT MANUAL DOCK RAIL -->
+      <nav class="dock-rail" aria-label="Ferramentas Manuais">
+        <button class="dock-tab" data-panel="files" title="Arquivos & PhotoStudio"><span>📁</span><small>Img</small></button>
+        <button class="dock-tab" data-panel="layers" title="Camadas & Vetores"><span>🎨</span><small>Camadas</small></button>
+        <button class="dock-tab" data-panel="cutaround" title="Corte em Volta (CutAround)"><span>✂️</span><small>Corte</small></button>
+        <button class="dock-tab" data-panel="shapes" title="Formas, Chaveiros & Jig"><span>⭐</span><small>Formas</small></button>
+        <button class="dock-tab" data-panel="tests" title="Matriz Teste & Rotativo"><span>🧪</span><small>Testes</small></button>
+        <button class="dock-tab" data-panel="machine" title="Máquina, Jog, Overrides & Console"><span>🎮</span><small>Máquina</small></button>
+        <button class="dock-tab" data-panel="camera" title="Câmera Wi-Fi & Calibração 4 Pontos"><span>📷</span><small>Câmera</small></button>
+        <button class="dock-tab" data-panel="materials" title="Materiais & Aprendizado"><span>📚</span><small>Materiais</small></button>
+      </nav>
+
+      <!-- EXPANDABLE MANUAL DRAWER -->
+      <aside class="manual-drawer collapsed" id="manualDrawer">
+        <div class="drawer-header">
+          <h2 id="drawerTitle">Ferramentas</h2>
+          <button class="btn btn-xs btn-ghost" id="btnCloseDrawer">✕</button>
+        </div>
+        <div class="drawer-body" id="drawerBody"></div>
+      </aside>
+
+      <!-- CENTER CANVAS VIEWPORT -->
+      <main class="viewport-area" id="dropZone">
+        <div class="viewport-toolbar">
+          <div class="view-modes">
+            <button class="btn btn-xs active" id="btnMode2D">2D Mesa</button>
+            <button class="btn btn-xs" id="btnMode3D">3D WebGL</button>
+            <label class="toggle-chip"><input type="checkbox" id="chkShowCameraOverlay" checked /> Overlay Câmera</label>
+            <label class="toggle-chip"><input type="checkbox" id="chkShowTravels" checked /> Movimentos G0</label>
+          </div>
+          <div class="job-meta mono" id="jobMetaLabel">Mesa vazia — arraste foto, SVG, DXF ou G-code, ou peça à IA →</div>
+        </div>
+
+        <div class="canvas-stack">
+          <canvas id="canvas2d"></canvas>
+          <canvas id="canvas3d" class="hidden"></canvas>
+          <div class="drop-overlay hidden" id="dropOverlay">Solte aqui sua Imagem, SVG, DXF ou G-Code</div>
+        </div>
+
+        <!-- FLOATING QUICK BAR -->
+        <div class="floating-bar">
+          <button class="btn btn-xs btn-ghost" id="btnFitView" title="Ajustar Zoom">🔍 Ajustar</button>
+          <button class="btn btn-xs btn-ghost" id="btnCenterJob" title="Centralizar Trabalho na Mesa">⊕ Centralizar</button>
+          <button class="btn btn-xs btn-ghost" id="btnOriginJob" title="Mover para X0 Y0">⌖ Origem (0,0)</button>
+          <button class="btn btn-xs btn-ghost" id="btnRotate90" title="Rotacionar 90°">↻ 90°</button>
+          <span class="sep">|</span>
+          <button class="btn btn-xs btn-amber" id="btnQuickFraming" title="Mostrar área com feixe guia">⬚ Framing</button>
+          <button class="btn btn-xs btn-emerald" id="btnQuickStart" title="Iniciar Gravação/Corte">▶ Iniciar</button>
+          <button class="btn btn-xs btn-ghost" id="btnExportGCode" title="Baixar G-code .nc">💾 Exportar</button>
+        </div>
+      </main>
+
+      <!-- RIGHT AI-FIRST COPILOT -->
+      <section class="ai-panel">
+        <div class="ai-header">
+          <div class="ai-title">
+            <span class="spark">✨</span>
+            <div>
+              <strong>Copiloto Gemini</strong>
+              <small id="aiModelBadge">gemini-3.5-flash-lite</small>
+            </div>
+          </div>
+          <div class="ai-header-btns">
+            <label class="toggle-chip" title="Ler respostas da IA em voz alta">
+              <input type="checkbox" id="chkSpeakReplies" /> 🔊
+            </label>
+            <button class="btn btn-xs btn-ghost" id="btnResetChat" title="Nova conversa">🗑</button>
+          </div>
+        </div>
+
+        <div class="ai-suggestions" id="aiSuggestions">
+          <button class="chip" data-prompt="Crie um chaveiro redondo de 45mm com o texto Akio e furo de 4mm para MDF 3mm">🏷 Criar chaveiro</button>
+          <button class="chip" data-prompt="Prepare esta imagem para gravar em MDF 3mm com 80mm centralizada e corte em volta sem margem">🪵 Gravar + Cortar MDF</button>
+          <button class="chip" data-prompt="Olhe a mesa pela câmera e me diga onde posicionar a peça">📸 Analisar mesa</button>
+          <button class="chip" data-prompt="Gere uma matriz de teste de velocidade e potência para calibrar MDF 3mm">🧪 Matriz teste</button>
+        </div>
+
+        <div class="chat-messages" id="chatMessages">
+          <div class="msg assistant">
+            <div class="msg-bubble">
+              Olá! Sou o <strong>LaserIA</strong> com Gemini integrado. Arraste uma imagem/SVG ou descreva em linguagem natural (texto ou voz) o que quer gravar ou cortar.
+              <br/><small class="muted">Dica: configure sua chave de API em <b>⚙ API & Máquina</b> e conecte no <b>🧪 Emulador</b> para testar tudo ao vivo!</small>
+            </div>
+          </div>
+        </div>
+
+        <!-- SAFETY CONFIRMATION CARD -->
+        <div class="safety-card hidden" id="safetyCard">
+          <div class="safety-title" id="safetyTitle">⚠️ Confirmar Ação Física</div>
+          <div class="safety-summary" id="safetySummary"></div>
+          <ul class="safety-warnings" id="safetyWarnings"></ul>
+          <div class="safety-actions">
+            <button class="btn btn-emerald" id="btnSafetyConfirm">✓ Confirmar e Executar</button>
+            <button class="btn btn-ghost" id="btnSafetyCancel">Cancelar</button>
+          </div>
+        </div>
+
+        <div class="chat-composer">
+          <div class="composer-tools">
+            <label class="btn btn-xs btn-ghost" title="Enviar Imagem / SVG / DXF / G-code">
+              📎 Arquivo <input type="file" id="fileUploadInput" hidden accept="image/*,.svg,.dxf,.nc,.gcode,.gc,.tap" />
+            </label>
+            <label class="toggle-chip" title="Anexar foto atual da câmera da mesa junto com a mensagem">
+              <input type="checkbox" id="chkAttachCamera" /> 📸 Incluir Câmera
+            </label>
+            <button class="btn btn-xs btn-ghost" id="btnVoiceMic" title="Segure ou clique para falar comando em PT-BR">🎤 Falar</button>
+          </div>
+          <div class="composer-row">
+            <textarea id="chatInput" rows="2" placeholder="Ex: Grave essa logo em MDF 3mm com 70mm e corte círculo em volta..."></textarea>
+            <button class="btn btn-primary" id="btnSendChat">Enviar</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- MODAL: API & MACHINE SETTINGS -->
+  <div class="modal hidden" id="settingsModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>⚙ Configurações Gemini API & Máquina</h3>
+        <button class="btn btn-xs btn-ghost" data-close-modal="settingsModal">✕</button>
+      </div>
+      <div class="modal-body form-grid">
+        <div class="section-label">Google Gemini API</div>
+        <label>Chave de API (armazenada com criptografia DPAPI):
+          <div class="inline-row">
+            <input type="password" id="setGeminiKey" placeholder="AIza..." />
+            <button class="btn btn-xs btn-ghost" id="btnTestGeminiKey">Testar Chave</button>
+          </div>
+          <small id="testKeyResult" class="muted"></small>
+        </label>
+        <label>Modelo Gemini:
+          <div class="inline-row">
+            <select id="setGeminiModel"></select>
+            <button class="btn btn-xs btn-ghost" id="btnRefreshModels">↻ Listar</button>
+          </div>
+        </label>
+
+        <div class="section-label">Perfil do Laser e Mesa</div>
+        <div class="two-col">
+          <label>Nome da Máquina: <input type="text" id="setMachineName" /></label>
+          <label>Tipo de Laser:
+            <select id="setLaserType">
+              <option value="0">Diodo</option>
+              <option value="1">CO2</option>
+              <option value="2">Fibra</option>
+              <option value="3">Infravermelho</option>
+            </select>
+          </label>
+          <label>Potência Óptica (W): <input type="number" step="0.5" id="setOpticalWatts" /></label>
+          <label>Firmware:
+            <select id="setFirmware">
+              <option value="0">GRBL / grblHAL / FluidNC</option>
+              <option value="1">Marlin</option>
+              <option value="2">Smoothieware</option>
+              <option value="3">VigoWork</option>
+            </select>
+          </label>
+          <label>Largura Mesa X (mm): <input type="number" id="setBedWidth" /></label>
+          <label>Altura Mesa Y (mm): <input type="number" id="setBedHeight" /></label>
+          <label>MaxPWM (S máximo): <input type="number" id="setMaxPwm" /></label>
+          <label>Velocidade Máx (mm/min): <input type="number" id="setMaxSpeed" /></label>
+        </div>
+        <label class="inline-check"><input type="checkbox" id="setAirAssist" /> Máquina possui Air Assist (M8/M9)</label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="btnSaveSettings">Salvar Configurações</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CAMERA QR -->
+  <div class="modal hidden" id="cameraModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>📷 Conectar Câmera do Celular (Wi-Fi)</h3>
+        <button class="btn btn-xs btn-ghost" data-close-modal="cameraModal">✕</button>
+      </div>
+      <div class="modal-body center-col">
+        <p>Aponte a câmera do celular na mesma rede Wi-Fi para o QR Code abaixo:</p>
+        <img id="qrCodeImg" alt="QR Code Câmera" class="qr-img" />
+        <div class="mono url-box" id="cameraUrlBox">Carregando...</div>
+        <small class="muted">Após abrir no celular, toque em "Iniciar Câmera" para enviar a visão da mesa para o canvas e para o Gemini.</small>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

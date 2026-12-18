@@ -1,0 +1,227 @@
+using LaserIA.AI.Gemini;
+
+namespace LaserIA.AI.Agent;
+
+public static class AiToolRegistry
+{
+    public static List<GeminiToolDefinition> GetAll() => new()
+    {
+        Tool("get_workspace_state", "Retorna estado completo da mesa: conexão, coordenadas da máquina, dimensões da mesa, imagem/SVG ativos, camadas, trabalho atual, limites, estimativa de tempo, CutAround e status da câmera.", Obj(new(), Array.Empty<string>())),
+        Tool("capture_camera_view", "Captura o último frame calibrado da câmera da mesa e envia na visão para análise de posicionamento ou identificação do material.", Obj(new(), Array.Empty<string>())),
+        Tool("list_materials", "Consulta biblioteca local de materiais e histórico recente de aprendizados por nome/categoria/espessura (ex: 'MDF 3mm', 'acrílico', 'couro').", Obj(new()
+        {
+            ["query"] = Prop("string", "Termo de busca (vazio retorna todos).")
+        }, Array.Empty<string>())),
+        Tool("save_material_preset", "Salva ou atualiza um preset de material na biblioteca local.", Obj(new()
+        {
+            ["name"] = Prop("string", "Nome do material (ex: 'MDF 3mm')."),
+            ["category"] = Prop("string", "Madeira, Acrílico, Couro, Papel, Metal, Pedra ou Outro."),
+            ["thickness_mm"] = Prop("number", "Espessura em mm."),
+            ["engrave_speed"] = Prop("integer", "Velocidade de gravação mm/min."),
+            ["engrave_max_power_pct"] = Prop("integer", "Potência máxima gravação % (1..100)."),
+            ["engrave_min_power_pct"] = Prop("integer", "Potência mínima gravação % (0..100)."),
+            ["engrave_mode"] = Prop("string", "M4 ou M3."),
+            ["cut_speed"] = Prop("integer", "Velocidade de corte mm/min."),
+            ["cut_power_pct"] = Prop("integer", "Potência de corte % (1..100)."),
+            ["cut_passes"] = Prop("integer", "Número de passadas de corte."),
+            ["cut_air_assist"] = Prop("boolean", "Ativar Air Assist no corte."),
+            ["notes"] = Prop("string", "Notas de foco e acabamento.")
+        }, new[] { "name" })),
+        Tool("record_material_feedback", "Registra o resultado de um teste ou trabalho real para aprendizado contínuo e ajusta automaticamente o preset se solicitado.", Obj(new()
+        {
+            ["material_name"] = Prop("string", "Nome do material testado."),
+            ["operation"] = Prop("string", "Engrave ou Cut."),
+            ["outcome"] = Prop("string", "Perfect, TooLight, TooDark, DidNotCutThrough ou Charred."),
+            ["used_speed"] = Prop("integer", "Velocidade utilizada mm/min."),
+            ["used_power_pct"] = Prop("integer", "Potência utilizada %."),
+            ["used_passes"] = Prop("integer", "Passadas utilizadas."),
+            ["note"] = Prop("string", "Observação do usuário."),
+            ["auto_adjust"] = Prop("boolean", "Se true (padrão), ajusta automaticamente o preset.")
+        }, new[] { "material_name", "outcome" })),
+        Tool("enhance_active_image", "Ajusta brilho, contraste, gama, white clip, nitidez, inversão, rotação ou AutoEnhance da imagem raster carregada e regenera o preview.", Obj(new()
+        {
+            ["brightness"] = Prop("integer", "0..200 (100 padrão)."),
+            ["contrast"] = Prop("integer", "0..200 (100 padrão)."),
+            ["gamma"] = Prop("number", "0.2..3.0 (1.0 padrão)."),
+            ["white_clip"] = Prop("integer", "150..255 (248 padrão)."),
+            ["sharpen"] = Prop("number", "0..3."),
+            ["invert"] = Prop("boolean", "Inverter cores."),
+            ["auto_enhance"] = Prop("boolean", "Auto contraste de histograma."),
+            ["circle_mask"] = Prop("boolean", "Aplicar recorte circular."),
+            ["rotate_deg"] = Prop("integer", "0, 90, 180 ou 270.")
+        }, Array.Empty<string>())),
+        Tool("configure_image_engraving", "Configura e gera no preview da mesa a gravação da imagem ativa (Line2Line, Dithering, Vectorize ou Centerline).", Obj(new()
+        {
+            ["speed_mm_min"] = Prop("integer", "Velocidade mm/min."),
+            ["max_power_pct"] = Prop("integer", "Potência máxima % (1..100)."),
+            ["min_power_pct"] = Prop("integer", "Potência mínima % (0..100)."),
+            ["laser_mode"] = Prop("string", "M4 (dinâmico, fotos) ou M3 (constante)."),
+            ["tool"] = Prop("string", "Line2Line, Dithering, Vectorize ou Centerline."),
+            ["dithering"] = Prop("string", "FloydSteinberg, Atkinson, Stucki, JarvisJudiceNinke, Burkes, Sierra ou Bayer4x4."),
+            ["quality_lines_mm"] = Prop("number", "Resolução em linhas/mm (1..20, padrão 8)."),
+            ["width_mm"] = Prop("number", "Largura desejada na mesa em mm."),
+            ["height_mm"] = Prop("number", "Altura em mm (0 = proporcional)."),
+            ["offset_x_mm"] = Prop("number", "Posição X inicial na mesa."),
+            ["offset_y_mm"] = Prop("number", "Posição Y inicial na mesa."),
+            ["preserve_cut_around"] = Prop("boolean", "Manter corte em volta ativo se houver.")
+        }, new[] { "speed_mm_min", "max_power_pct" })),
+        Tool("configure_svg_layers", "Atualiza parâmetros das camadas SVG/vetoriais (velocidade, potência, modo Line/Fill, passadas, Z-step, air assist) e regenera o G-code.", Obj(new()
+        {
+            ["layer_code"] = Prop("string", "Código da camada (ex: 'C00', 'C01') ou 'ALL' para todas."),
+            ["mode"] = Prop("string", "Line ou Fill."),
+            ["speed_mm_min"] = Prop("integer", "Velocidade mm/min."),
+            ["max_power_pct"] = Prop("integer", "Potência máxima %."),
+            ["passes"] = Prop("integer", "Número de passadas."),
+            ["z_step_mm"] = Prop("number", "Descida em Z por passada."),
+            ["air_assist"] = Prop("boolean", "Ligar/desligar Air Assist."),
+            ["enabled"] = Prop("boolean", "Habilitar ou desabilitar camada.")
+        }, new[] { "layer_code" })),
+        Tool("configure_cut_around", "Ativa, ajusta ou desativa o corte em volta do trabalho (sempre executado após a gravação).", Obj(new()
+        {
+            ["enabled"] = Prop("boolean", "true para habilitar, false para desabilitar."),
+            ["shape"] = Prop("string", "Rectangle, RoundedRectangle, Circle, Ellipse ou Contour."),
+            ["margin_mm"] = Prop("number", "Margem ao redor em mm (0 = justo)."),
+            ["corner_radius_mm"] = Prop("number", "Raio de canto (RoundedRectangle)."),
+            ["speed_mm_min"] = Prop("integer", "Velocidade de corte mm/min."),
+            ["power_pct"] = Prop("integer", "Potência de corte %."),
+            ["passes"] = Prop("integer", "Número de passadas."),
+            ["laser_mode"] = Prop("string", "M3 ou M4."),
+            ["z_step_mm"] = Prop("number", "Descida Z por passada."),
+            ["air_assist"] = Prop("boolean", "Air assist M8/M9.")
+        }, new[] { "enabled" })),
+        Tool("position_transform_job", "Move, centraliza na mesa, leva à origem (0,0), translada, rotaciona ou redimensiona proporcionalmente o trabalho atual.", Obj(new()
+        {
+            ["center_on_bed"] = Prop("boolean", "Centralizar na mesa."),
+            ["reset_to_origin"] = Prop("boolean", "Mover para X0 Y0."),
+            ["move_to_x_mm"] = Prop("number", "Posicionar canto inferior esquerdo em X."),
+            ["move_to_y_mm"] = Prop("number", "Posicionar canto inferior esquerdo em Y."),
+            ["translate_dx_mm"] = Prop("number", "Deslocamento relativo X."),
+            ["translate_dy_mm"] = Prop("number", "Deslocamento relativo Y."),
+            ["rotate_deg"] = Prop("number", "Rotação em graus."),
+            ["scale_factor"] = Prop("number", "Fator de escala uniforme (ex: 1.5 ou 0.5).")
+        }, Array.Empty<string>())),
+        Tool("create_quick_shape", "Cria forma vetorial rápida (Rectangle, Circle, Polygon, Star ou Text) com grade opcional N×M.", Obj(new()
+        {
+            ["shape"] = Prop("string", "Rectangle, Circle, Polygon, Star ou Text."),
+            ["width_mm"] = Prop("number", "Largura."),
+            ["height_mm"] = Prop("number", "Altura."),
+            ["diameter_mm"] = Prop("number", "Diâmetro (Circle)."),
+            ["inner_hole_diameter_mm"] = Prop("number", "Diâmetro do furo interno opcional (Circle)."),
+            ["radius_mm"] = Prop("number", "Raio (Polygon/Star)."),
+            ["sides"] = Prop("integer", "Lados ou pontas."),
+            ["text"] = Prop("string", "Texto vetorial (Text)."),
+            ["text_height_mm"] = Prop("number", "Altura do texto em mm."),
+            ["grid_cols"] = Prop("integer", "Colunas (padrão 1)."),
+            ["grid_rows"] = Prop("integer", "Linhas (padrão 1)."),
+            ["speed_mm_min"] = Prop("integer", "Velocidade mm/min."),
+            ["power_pct"] = Prop("integer", "Potência %."),
+            ["passes"] = Prop("integer", "Passadas."),
+            ["laser_mode"] = Prop("string", "M3 ou M4.")
+        }, new[] { "shape", "speed_mm_min", "power_pct" })),
+        Tool("create_custom_craft", "Cria peças completas por linguagem natural (chaveiros, tags, plaquinhas, medalhas) com gravação de texto, furo de argola e corte externo em camadas.", Obj(new()
+        {
+            ["shape"] = Prop("string", "Circle, RoundedRectangle, Rectangle, Hexagon, Heart ou Tag."),
+            ["width_mm"] = Prop("number", "Largura ou diâmetro em mm."),
+            ["height_mm"] = Prop("number", "Altura em mm."),
+            ["text"] = Prop("string", "Texto principal gravado."),
+            ["sub_text"] = Prop("string", "Subtexto opcional abaixo."),
+            ["include_hole"] = Prop("boolean", "Incluir furo para argola (padrão true)."),
+            ["hole_diameter_mm"] = Prop("number", "Diâmetro do furo em mm (padrão 4.0)."),
+            ["include_inner_border"] = Prop("boolean", "Incluir moldura interna gravada."),
+            ["engrave_speed"] = Prop("integer", "Velocidade gravação."),
+            ["engrave_power_pct"] = Prop("integer", "Potência gravação %."),
+            ["cut_speed"] = Prop("integer", "Velocidade corte."),
+            ["cut_power_pct"] = Prop("integer", "Potência corte %."),
+            ["cut_passes"] = Prop("integer", "Passadas de corte."),
+            ["grid_cols"] = Prop("integer", "Quantidade de colunas na grade."),
+            ["grid_rows"] = Prop("integer", "Quantidade de linhas na grade.")
+        }, new[] { "shape", "text" })),
+        Tool("create_keychain_jig", "Gera gabarito multi-peças (Keychain Jig) para posicionar e gravar lotes de chaveiros.", Obj(new()
+        {
+            ["shape"] = Prop("string", "Circle, Square ou Rectangle."),
+            ["diameter_mm"] = Prop("number", "Diâmetro (Circle)."),
+            ["width_mm"] = Prop("number", "Largura."),
+            ["height_mm"] = Prop("number", "Altura."),
+            ["cols"] = Prop("integer", "Colunas."),
+            ["rows"] = Prop("integer", "Linhas."),
+            ["spacing_mm"] = Prop("number", "Espaçamento entre peças em mm."),
+            ["hole_diameter_mm"] = Prop("number", "Diâmetro do furo guia.")
+        }, new[] { "cols", "rows" })),
+        Tool("create_material_test_grid", "Gera matriz de teste Velocidade x Potência (ou teste de corte/shake) para calibrar um material.", Obj(new()
+        {
+            ["test_kind"] = Prop("string", "Grid (padrão), CuttingTest ou ShakeTest."),
+            ["title"] = Prop("string", "Título gravado acima da grade."),
+            ["mode"] = Prop("string", "Fill (gravação) ou Line (corte)."),
+            ["columns"] = Prop("integer", "Colunas 2..10."),
+            ["rows"] = Prop("integer", "Linhas 2..10."),
+            ["min_speed"] = Prop("integer", "Velocidade mínima."),
+            ["max_speed"] = Prop("integer", "Velocidade máxima."),
+            ["min_power_pct"] = Prop("integer", "Potência mínima %."),
+            ["max_power_pct"] = Prop("integer", "Potência máxima %."),
+            ["passes"] = Prop("integer", "Passadas.")
+        }, Array.Empty<string>())),
+        Tool("configure_rotary_axis", "Calcula o novo valor de $101 (passos/mm em Y) para eixo rotativo Roller ou Chuck e gera G-code de teste 360°.", Obj(new()
+        {
+            ["mechanism"] = Prop("string", "Roller ou Chuck."),
+            ["object_diameter_mm"] = Prop("number", "Diâmetro da garrafa/copo em mm."),
+            ["roller_diameter_mm"] = Prop("number", "Diâmetro do rolo (para Roller)."),
+            ["motor_steps_per_rev"] = Prop("number", "Passos por volta do motor (ex: 3200)."),
+            ["gear_ratio"] = Prop("number", "Relação de transmissão (padrão 1.0).")
+        }, new[] { "mechanism", "object_diameter_mm" })),
+        Tool("read_grbl_settings", "Lê os parâmetros $$ atuais da controladora conectada.", Obj(new(), Array.Empty<string>())),
+        Tool("export_gcode", "Salva o G-code do trabalho atual em arquivo .nc na pasta de exportação.", Obj(new()
+        {
+            ["file_name"] = Prop("string", "Nome do arquivo (opcional).")
+        }, Array.Empty<string>())),
+        Tool("clear_workspace", "Limpa o trabalho e preview atual da mesa.", Obj(new(), Array.Empty<string>())),
+        Tool("simulate_job_summary", "Retorna relatório detalhado de tempo estimado, distância queimando vs deslocamento, limites e avisos do trabalho atual.", Obj(new(), Array.Empty<string>())),
+
+        // SafetyGate Protected Physical Actions
+        Tool("request_framing", "SOLICITA CONFIRMAÇÃO do usuário para mover o laser ao redor da área do trabalho com feixe guia fraco. Nunca executa imediatamente.", Obj(new()
+        {
+            ["mode"] = Prop("string", "BoundingBox ou RubberBand."),
+            ["speed_mm_min"] = Prop("integer", "Velocidade do enquadramento."),
+            ["guide_power_s"] = Prop("integer", "Potência guia S (limitada com segurança)."),
+            ["loops"] = Prop("integer", "Número de voltas.")
+        }, Array.Empty<string>())),
+        Tool("request_start_job", "SOLICITA CONFIRMAÇÃO do usuário para iniciar a gravação/corte real na máquina. Nunca inicia imediatamente.", Obj(new(), Array.Empty<string>())),
+        Tool("request_machine_action", "SOLICITA CONFIRMAÇÃO do usuário para movimento ou comando físico: Home ($H), Unlock ($X), GoOrigin, GoCenter, SetOriginZero (G92) ou Jog.", Obj(new()
+        {
+            ["action"] = Prop("string", "Home, Unlock, GoOrigin, GoCenter, SetOriginZero ou Jog."),
+            ["dx_mm"] = Prop("number", "Deslocamento X para Jog."),
+            ["dy_mm"] = Prop("number", "Deslocamento Y para Jog."),
+            ["dz_mm"] = Prop("number", "Deslocamento Z para Jog."),
+            ["feed_mm_min"] = Prop("integer", "Velocidade do Jog.")
+        }, new[] { "action" })),
+        Tool("request_job_control", "SOLICITA CONFIRMAÇÃO do usuário para pausar (Pause), retomar (Resume) ou abortar (Abort) o trabalho em execução.", Obj(new()
+        {
+            ["command"] = Prop("string", "Pause, Resume ou Abort.")
+        }, new[] { "command" })),
+        Tool("request_update_grbl_setting", "SOLICITA CONFIRMAÇÃO do usuário para gravar um parâmetro $N=Valor na EEPROM da controladora (ex: $101 do eixo rotativo).", Obj(new()
+        {
+            ["setting_number"] = Prop("integer", "Número do parâmetro GRBL (ex: 101)."),
+            ["value"] = Prop("number", "Novo valor numérico.")
+        }, new[] { "setting_number", "value" }))
+    };
+
+    private static GeminiToolDefinition Tool(string name, string desc, object schema) =>
+        new() { Name = name, Description = desc, ParametersSchema = schema };
+
+    private static Dictionary<string, object> Obj(Dictionary<string, object> props, string[] required)
+    {
+        var d = new Dictionary<string, object>
+        {
+            ["type"] = "object",
+            ["properties"] = props
+        };
+        if (required.Length > 0)
+            d["required"] = required;
+        return d;
+    }
+
+    private static Dictionary<string, object> Prop(string type, string desc) => new()
+    {
+        ["type"] = type,
+        ["description"] = desc
+    };
+}

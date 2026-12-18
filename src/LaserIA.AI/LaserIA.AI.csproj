@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>LaserIA.AI</AssemblyName>
+    <RootNamespace>LaserIA.AI</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\LaserIA.Core\LaserIA.Core.csproj" />
+    <ProjectReference Include="..\LaserIA.Machine\LaserIA.Machine.csproj" />
+    <ProjectReference Include="..\LaserIA.Cam\LaserIA.Cam.csproj" />
+    <ProjectReference Include="..\LaserIA.Camera\LaserIA.Camera.csproj" />
+  </ItemGroup>
+</Project>

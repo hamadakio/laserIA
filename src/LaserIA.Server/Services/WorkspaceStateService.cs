@@ -1,0 +1,311 @@
+using LaserIA.AI.Workspace;
+using LaserIA.Cam.Raster;
+using LaserIA.Cam.Vector;
+using LaserIA.Camera;
+using LaserIA.Core.GCode;
+using LaserIA.Core.Layers;
+using LaserIA.Core.Settings;
+using LaserIA.Machine.Controller;
+
+namespace LaserIA.Server.Services;
+
+public sealed class WorkspaceStateService : IWorkspaceContext
+{
+    private readonly object _lock = new();
+    private readonly CameraStateService _camera;
+
+    private byte[]? _activeImageBytes;
+    private string? _activeImageName;
+    private int _imgWidthPx;
+    private int _imgHeightPx;
+    private RasterJobRequest? _lastRasterConfig;
+
+    private string? _activeVectorText;
+    private string? _activeVectorName;
+    private bool _isDxf;
+    private List<LaserLayer> _layers = LaserLayer.CreateDefaults();
+
+    public AppSettings Settings { get; }
+    public MachineController Machine { get; }
+    public GCodeDocument Document { get; } = new();
+
+    public event Action? WorkspaceChanged;
+
+    public WorkspaceStateService(AppSettings settings, MachineController machine, CameraStateService camera)
+    {
+        Settings = settings;
+        Machine = machine;
+        _camera = camera;
+    }
+
+    public WorkspaceSnapshotInfo GetSnapshotInfo()
+    {
+        lock (_lock)
+        {
+            var camStatus = _camera.GetStatus(Settings.ServerPort);
+            return new WorkspaceSnapshotInfo(
+                _activeImageBytes != null,
+                _activeImageName,
+                _imgWidthPx,
+                _imgHeightPx,
+                !string.IsNullOrWhiteSpace(_activeVectorText),
+                _activeVectorName,
+                _layers.Select(l => l.Clone()).ToList(),
+                _lastRasterConfig,
+                !Document.IsEmpty,
+                Document.JobName,
+                Document.LineCount,
+                Document.DrawingBounds,
+                Document.TotalBounds,
+                Document.EstimatedDuration,
+                Document.CutAroundConfig.Clone(),
+                camStatus.HasFrame,
+                camStatus.IsCalibrated);
+        }
+    }
+
+    public byte[]? GetActiveImageBytes() { lock (_lock) return _activeImageBytes; }
+    public byte[]? GetLatestCameraBedJpeg() => _camera.GetBestBedViewJpeg();
+
+    public void LoadActiveImage(byte[] imageBytes, string fileName, bool autoBuildInitialEngraving = true)
+    {
+        var (w, h) = PhotoStudioProcessor.GetImageDimensions(imageBytes);
+        lock (_lock)
+        {
+            _activeImageBytes = imageBytes;
+            _activeImageName = fileName;
+            _imgWidthPx = w;
+            _imgHeightPx = h;
+            _activeVectorText = null;
+            _activeVectorName = null;
+            _lastRasterConfig ??= new RasterJobRequest { MaxPwm = Settings.Machine.MaxPwm };
+        }
+
+        if (autoBuildInitialEngraving)
+        {
+            var req = (_lastRasterConfig ?? new RasterJobRequest()).CloneForInit(Settings.Machine.MaxPwm);
+            BuildImageEngraving(req, preserveCutAround: false);
+        }
+        else
+        {
+            WorkspaceChanged?.Invoke();
+        }
+    }
+
+    public byte[]? GetActiveImagePreviewPng()
+    {
+        byte[]? bytes;
+        PhotoStudioOptions opts;
+        lock (_lock)
+        {
+            bytes = _activeImageBytes;
+            opts = (_lastRasterConfig?.PhotoOptions ?? new PhotoStudioOptions()).Clone();
+        }
+        if (bytes == null) return null;
+        return PhotoStudioProcessor.ProcessToPreviewPng(bytes, opts);
+    }
+
+    public void ApplyPhotoOptionsAndRefresh(PhotoStudioOptions opts)
+    {
+        RasterJobRequest req;
+        lock (_lock)
+        {
+            if (_activeImageBytes == null)
+                throw new InvalidOperationException("Nenhuma imagem carregada no momento.");
+            _lastRasterConfig ??= new RasterJobRequest { MaxPwm = Settings.Machine.MaxPwm };
+            _lastRasterConfig.PhotoOptions = opts.Clone();
+            req = _lastRasterConfig;
+        }
+        BuildImageEngraving(req, preserveCutAround: true);
+    }
+
+    public RasterBuildResult BuildImageEngraving(RasterJobRequest req, bool preserveCutAround = true)
+    {
+        byte[]? imgBytes;
+        CutAroundConfig? prevCut = null;
+        lock (_lock)
+        {
+            imgBytes = _activeImageBytes ?? throw new InvalidOperationException("Nenhuma imagem raster carregada.");
+            req.MaxPwm = Settings.Machine.MaxPwm;
+            if (preserveCutAround && Document.HasCutAround)
+                prevCut = Document.CutAroundConfig.Clone();
+            _lastRasterConfig = req;
+        }
+
+        var result = RasterGCodeGenerator.Generate(imgBytes, req);
+        var cmds = GCodeParser.ParseLines(result.GCode.Split('\n'), "C01", "#38BDF8", GCodeStepKind.Engraving);
+        var name = _activeImageName ?? "Imagem Raster";
+
+        lock (_lock)
+        {
+            Document.LoadBaseCommands(cmds, name, Settings.Machine.MaxPwm);
+            if (prevCut != null)
+                CutAroundGenerator.ApplyToDocument(Document, prevCut, Settings.Machine.MaxPwm);
+        }
+
+        WorkspaceChanged?.Invoke();
+        return result;
+    }
+
+    public SvgImportResult LoadVectorFile(string content, string fileName, bool isDxf, double? targetWidthMm = null)
+    {
+        var result = isDxf
+            ? DxfImporter.Import(content, Settings.Machine.MaxPwm)
+            : SvgImporter.Import(content, null, Settings.Machine.MaxPwm, targetWidthMm);
+
+        lock (_lock)
+        {
+            _activeVectorText = content;
+            _activeVectorName = fileName;
+            _isDxf = isDxf;
+            _activeImageBytes = null;
+            _activeImageName = null;
+            _layers = result.Layers.Select(l => l.Clone()).ToList();
+            Document.LoadBaseCommands(result.Commands, fileName, Settings.Machine.MaxPwm);
+        }
+
+        WorkspaceChanged?.Invoke();
+        return result;
+    }
+
+    public SvgImportResult ConfigureSvgLayers(List<LaserLayer> updatedLayers)
+    {
+        string? vecText;
+        string? vecName;
+        bool isDxf;
+        lock (_lock)
+        {
+            vecText = _activeVectorText;
+            vecName = _activeVectorName;
+            isDxf = _isDxf;
+            if (string.IsNullOrWhiteSpace(vecText))
+                throw new InvalidOperationException("Nenhum SVG/DXF carregado.");
+            _layers = updatedLayers.Select(l => l.Clone()).ToList();
+        }
+
+        var result = isDxf
+            ? DxfImporter.Import(vecText, Settings.Machine.MaxPwm)
+            : SvgImporter.Import(vecText, updatedLayers, Settings.Machine.MaxPwm);
+
+        lock (_lock)
+        {
+            _layers = result.Layers.Select(l => l.Clone()).ToList();
+            Document.LoadBaseCommands(result.Commands, vecName ?? "Vetor", Settings.Machine.MaxPwm);
+        }
+
+        WorkspaceChanged?.Invoke();
+        return result;
+    }
+
+    public void ApplyCutAround(CutAroundConfig config)
+    {
+        lock (_lock)
+        {
+            CutAroundGenerator.ApplyToDocument(Document, config, Settings.Machine.MaxPwm);
+        }
+        WorkspaceChanged?.Invoke();
+    }
+
+    public void DisableCutAround()
+    {
+        lock (_lock)
+        {
+            Document.ClearCutAround(Settings.Machine.MaxPwm);
+        }
+        WorkspaceChanged?.Invoke();
+    }
+
+    public void PositionOrTransformJob(
+        double? moveToX, double? moveToY,
+        bool centerOnBed, bool resetToOrigin,
+        double? translateDx, double? translateDy,
+        double? rotateDeg, double? scaleFactor)
+    {
+        lock (_lock)
+        {
+            if (Document.IsEmpty) return;
+            if (scaleFactor.HasValue)
+                Document.ScaleUniform(scaleFactor.Value, Settings.Machine.MaxPwm);
+            if (rotateDeg.HasValue && Math.Abs(rotateDeg.Value) > 1e-4)
+                Document.RotateDegrees(rotateDeg.Value, Settings.Machine.MaxPwm);
+            if (centerOnBed)
+                Document.CenterOnBed(Settings.Machine.BedWidthMm, Settings.Machine.BedHeightMm, Settings.Machine.MaxPwm);
+            if (resetToOrigin)
+                Document.ResetToOrigin(Settings.Machine.MaxPwm);
+            if (moveToX.HasValue || moveToY.HasValue)
+            {
+                var b = Document.DrawingBounds;
+                Document.MoveOriginTo(moveToX ?? b.MinX, moveToY ?? b.MinY, Settings.Machine.MaxPwm);
+            }
+            if (translateDx.HasValue || translateDy.HasValue)
+                Document.Translate(translateDx ?? 0, translateDy ?? 0, Settings.Machine.MaxPwm);
+        }
+
+        WorkspaceChanged?.Invoke();
+    }
+
+    public void LoadGeneratedGCode(string gcode, string jobName)
+    {
+        lock (_lock)
+        {
+            Document.LoadFromText(gcode, jobName, Settings.Machine.MaxPwm);
+        }
+        WorkspaceChanged?.Invoke();
+    }
+
+    public void LoadGeneratedCommands(IEnumerable<GCodeCommand> commands, string jobName)
+    {
+        lock (_lock)
+        {
+            Document.LoadBaseCommands(commands, jobName, Settings.Machine.MaxPwm);
+        }
+        WorkspaceChanged?.Invoke();
+    }
+
+    public void ClearWorkspace()
+    {
+        lock (_lock)
+        {
+            _activeImageBytes = null;
+            _activeImageName = null;
+            _activeVectorText = null;
+            _activeVectorName = null;
+            Document.Clear();
+        }
+        WorkspaceChanged?.Invoke();
+    }
+
+    public string ExportGCodeToFile(string? fileName)
+    {
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "LaserIA_GCodes");
+        Directory.CreateDirectory(dir);
+        var cleanName = string.IsNullOrWhiteSpace(fileName)
+            ? $"LaserIA_{DateTime.Now:yyyyMMdd_HHmmss}.nc"
+            : Path.GetFileName(fileName);
+        if (!cleanName.EndsWith(".nc", StringComparison.OrdinalIgnoreCase) && !cleanName.EndsWith(".gcode", StringComparison.OrdinalIgnoreCase))
+            cleanName += ".nc";
+        var full = Path.Combine(dir, cleanName);
+        File.WriteAllText(full, Document.ExportGCodeText());
+        return full;
+    }
+}
+
+internal static class RasterReqExtensions
+{
+    public static RasterJobRequest CloneForInit(this RasterJobRequest src, int maxPwm) => new()
+    {
+        Tool = src.Tool,
+        Dithering = src.Dithering,
+        QualityLinesPerMm = src.QualityLinesPerMm,
+        SpeedMmMin = src.SpeedMmMin,
+        MinPowerPct = src.MinPowerPct,
+        MaxPowerPct = src.MaxPowerPct,
+        LaserMode = src.LaserMode,
+        WidthMm = src.WidthMm,
+        HeightMm = src.HeightMm,
+        OffsetXMm = src.OffsetXMm,
+        OffsetYMm = src.OffsetYMm,
+        MaxPwm = maxPwm,
+        PhotoOptions = src.PhotoOptions.Clone()
+    };
+}

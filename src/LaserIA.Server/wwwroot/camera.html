@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>LaserIA — Câmera da Mesa</title>
+  <style>
+    body { margin: 0; background: #0b1120; color: #f8fafc; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+    header { padding: 12px 16px; background: #111827; border-bottom: 1px solid #2b384e; display: flex; justify-content: space-between; align-items: center; }
+    main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 12px; gap: 12px; }
+    video { width: 100%; max-height: 62vh; border-radius: 12px; background: #000; border: 1px solid #334155; object-fit: contain; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+    button { border: none; padding: 12px 18px; border-radius: 10px; font-weight: 600; font-size: 15px; cursor: pointer; }
+    .btn-primary { background: #0284c7; color: #fff; }
+    .btn-emerald { background: #059669; color: #fff; }
+    .btn-danger { background: #dc2626; color: #fff; }
+    .status { font-size: 13px; color: #94a3b8; text-align: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>⚡ LaserIA Câmera Wi-Fi</strong>
+    <span id="fpsBadge">Pronto</span>
+  </header>
+  <main>
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="capCanvas" hidden></canvas>
+    <div class="controls">
+      <button class="btn-primary" id="btnStart">📷 Ligar Câmera Traseira</button>
+      <button class="btn-emerald" id="btnSnap">📸 Enviar Foto Única</button>
+      <button class="btn-danger" id="btnToggleStream">▶ Streaming Contínuo</button>
+    </div>
+    <div class="status" id="statusText">Posicione o celular acima da mesa do laser e toque em "Ligar Câmera".</div>
+  </main>
+  <script>
+    const video = document.getElementById('video');
+    const capCanvas = document.getElementById('capCanvas');
+    const statusText = document.getElementById('statusText');
+    const fpsBadge = document.getElementById('fpsBadge');
+    let stream = null;
+    let timer = null;
+    let sent = 0;
+
+    async function startCamera() {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        video.srcObject = stream;
+        statusText.textContent = 'Câmera ativa! Envie uma foto ou inicie o streaming contínuo.';
+      } catch (e) {
+        statusText.textContent = 'Erro ao acessar câmera (use HTTPS ou permita câmera no navegador): ' + e.message;
+      }
+    }
+
+    async function captureAndSend() {
+      if (!video.videoWidth) return;
+      capCanvas.width = video.videoWidth;
+      capCanvas.height = video.videoHeight;
+      const ctx = capCanvas.getContext('2d');
+      ctx.drawImage(video, 0, 0);
+      capCanvas.toBlob(async (blob) => {
+        if (!blob) return;
+        try {
+          await fetch('/api/camera/frame', { method: 'POST', body: blob });
+          sent++;
+          fpsBadge.textContent = `Frames: ${sent}`;
+        } catch (err) {
+          statusText.textContent = 'Falha no envio: ' + err.message;
+        }
+      }, 'image/jpeg', 0.78);
+    }
+
+    document.getElementById('btnStart').onclick = startCamera;
+    document.getElementById('btnSnap').onclick = captureAndSend;
+    document.getElementById('btnToggleStream').onclick = (e) => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+        e.target.textContent = '▶ Streaming Contínuo';
+        statusText.textContent = 'Streaming pausado.';
+      } else {
+        timer = setInterval(captureAndSend, 750);
+        e.target.textContent = '⏸ Pausar Streaming';
+        statusText.textContent = 'Enviando frames da mesa em tempo real...';
+      }
+    };
+  </script>
+</body>
+</html>
