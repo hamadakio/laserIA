@@ -101,8 +101,10 @@ public static class ApiRoutes
             return Results.File(Encoding.UTF8.GetBytes(text), "text/plain", name);
         });
 
-        app.MapPost("/api/workspace/transform", (TransformRequestDto dto, WorkspaceStateService ws) =>
+        app.MapPost("/api/workspace/transform", async (TransformRequestDto dto, WorkspaceStateService ws) =>
         {
+            if (ws.Machine.IsFraming)
+                await ws.Machine.CancelFramingAsync();
             ws.PositionOrTransformJob(dto.MoveToX, dto.MoveToY, dto.CenterOnBed, dto.ResetToOrigin, dto.TranslateDx, dto.TranslateDy, dto.RotateDeg, dto.ScaleFactor);
             return Results.Ok(new { ok = true, snapshot = ws.GetSnapshotInfo() });
         });
@@ -269,20 +271,41 @@ public static class ApiRoutes
                         ws.Document.CutAroundConfig.Shape is CutAroundShape.Circle or CutAroundShape.Ellipse or CutAroundShape.Contour
                         ? FramingMode.RubberBand
                         : FramingMode.BoundingBox;
-                    var f = FramingGenerator.GenerateFramingGCode(ws.Document, autoMode, ws.Settings.Machine.DefaultFramingSpeed, ws.Settings.Machine.DefaultFramingPowerS, ws.Settings.Machine.MaxPwm, 1);
-                    await ws.Machine.SendImmediateCommandAsync(f);
+                    var f = FramingGenerator.GenerateFramingGCode(
+                        ws.Document, autoMode,
+                        ws.Settings.Machine.DefaultFramingSpeed,
+                        ws.Settings.Machine.DefaultFramingPowerS,
+                        ws.Settings.Machine.MaxPwm,
+                        1,
+                        ws.Machine.Telemetry.WorkX,
+                        ws.Machine.Telemetry.WorkY);
+                    await ws.Machine.StartFramingAsync(f);
                     break;
                 }
                 case "framing-box":
                 {
-                    var f = FramingGenerator.GenerateFramingGCode(ws.Document, FramingMode.BoundingBox, ws.Settings.Machine.DefaultFramingSpeed, ws.Settings.Machine.DefaultFramingPowerS, ws.Settings.Machine.MaxPwm, 1);
-                    await ws.Machine.SendImmediateCommandAsync(f);
+                    var f = FramingGenerator.GenerateFramingGCode(
+                        ws.Document, FramingMode.BoundingBox,
+                        ws.Settings.Machine.DefaultFramingSpeed,
+                        ws.Settings.Machine.DefaultFramingPowerS,
+                        ws.Settings.Machine.MaxPwm,
+                        1,
+                        ws.Machine.Telemetry.WorkX,
+                        ws.Machine.Telemetry.WorkY);
+                    await ws.Machine.StartFramingAsync(f);
                     break;
                 }
                 case "framing-contour":
                 {
-                    var f = FramingGenerator.GenerateFramingGCode(ws.Document, FramingMode.RubberBand, ws.Settings.Machine.DefaultFramingSpeed, ws.Settings.Machine.DefaultFramingPowerS, ws.Settings.Machine.MaxPwm, 1);
-                    await ws.Machine.SendImmediateCommandAsync(f);
+                    var f = FramingGenerator.GenerateFramingGCode(
+                        ws.Document, FramingMode.RubberBand,
+                        ws.Settings.Machine.DefaultFramingSpeed,
+                        ws.Settings.Machine.DefaultFramingPowerS,
+                        ws.Settings.Machine.MaxPwm,
+                        1,
+                        ws.Machine.Telemetry.WorkX,
+                        ws.Machine.Telemetry.WorkY);
+                    await ws.Machine.StartFramingAsync(f);
                     break;
                 }
                 case "start":

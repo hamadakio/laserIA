@@ -6,6 +6,7 @@ import { ManualDock } from './manual-dock.js';
 class LaserIaApp {
   constructor() {
     this.workspaceState = null;
+    this.isJobRunning = false;
     this.canvas2dEl = document.getElementById('canvas2d');
     this.canvas3dEl = document.getElementById('canvas3d');
 
@@ -32,8 +33,14 @@ class LaserIaApp {
     document.getElementById('btnOriginJob').onclick = () => this.transformJob({ resetToOrigin: true });
     document.getElementById('btnRotate90').onclick = () => this.transformJob({ rotateDeg: 90 });
 
-    document.getElementById('btnQuickFraming').onclick = () => fetch('/api/machine/action/framing', { method: 'POST' });
-    document.getElementById('btnContourFraming').onclick = () => fetch('/api/machine/action/framing-contour', { method: 'POST' });
+    document.getElementById('btnQuickFraming').onclick = () => {
+      this.canvas2d.clearTrail();
+      fetch('/api/machine/action/framing', { method: 'POST' });
+    };
+    document.getElementById('btnContourFraming').onclick = () => {
+      this.canvas2d.clearTrail();
+      fetch('/api/machine/action/framing-contour', { method: 'POST' });
+    };
     document.getElementById('btnQuickStart').onclick = () => {
       this.canvas2d.clearTrail();
       fetch('/api/machine/action/start', { method: 'POST' });
@@ -117,10 +124,12 @@ class LaserIaApp {
   }
 
   async moveJobBy(dx, dy) {
+    this.canvas2d.clearTrail();
     await this.transformJob({ translateDx: dx, translateDy: dy });
   }
 
   async transformJob(payload) {
+    this.canvas2d.clearTrail();
     await fetch('/api/workspace/transform', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -189,7 +198,7 @@ class LaserIaApp {
     connectBtn.classList.toggle('btn-connected', connected);
 
     coords.textContent = `X:${Number(t.workX || 0).toFixed(1)} Y:${Number(t.workY || 0).toFixed(1)} Z:${Number(t.workZ || 0).toFixed(1)}`;
-    this.canvas2d.setLaserPosition(t.workX || 0, t.workY || 0, t.rawState === 'Run');
+    this.canvas2d.setLaserPosition(t.workX || 0, t.workY || 0, this.isJobRunning && t.rawState === 'Run');
     this.canvas3d.setLaserPosition(t.workX || 0, t.workY || 0, t.workZ || 0);
     this._syncConnectModalBanner();
   }
@@ -320,6 +329,7 @@ class LaserIaApp {
   }
 
   _updateProgress(p) {
+    this.isJobRunning = !!p.isRunning;
     const pill = document.getElementById('jobProgressPill');
     const bar = document.getElementById('jobProgressBar');
     const txt = document.getElementById('jobProgressText');

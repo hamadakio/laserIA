@@ -27,6 +27,7 @@ public sealed record JobProgress(
 public sealed class MachineController : IAsyncDisposable
 {
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly SemaphoreSlim _framingLock = new(1, 1);
     private readonly ConcurrentDictionary<int, double> _grblSettings = new();
     private readonly ConcurrentQueue<string> _consoleHistory = new();
     private readonly Queue<TaskCompletionSource<bool>> _syncAckWaiters = new();
@@ -39,6 +40,8 @@ public sealed class MachineController : IAsyncDisposable
     private Task? _pollTask;
     private CancellationTokenSource? _jobCts;
     private Task? _jobTask;
+    private CancellationTokenSource? _framingCts;
+    private Task? _framingTask;
 
     private MachineTelemetry _telemetry = new(false, MachineState.Disconnected, "Disconnected", 0, 0, 0, 0, 0, 0, 0, 0, 100, 100, 100);
     private JobProgress _jobProgress = new(false, false, 0, 0, 0, 0, TimeSpan.Zero, TimeSpan.Zero);
@@ -53,6 +56,7 @@ public sealed class MachineController : IAsyncDisposable
 
     public bool IsConnected => _transport is { IsConnected: true };
     public bool IsJobRunning => _jobProgress.IsRunning;
+    public bool IsFraming => _framingTask is { IsCompleted: false };
     public bool CanStartJob => IsConnected && !IsJobRunning && _telemetry.State is MachineState.Idle or MachineState.Check;
     public string ActiveTransportName => _transport?.TransportName ?? "Desconectado";
     public MachineTelemetry Telemetry => _telemetry;
@@ -108,6 +112,9 @@ public sealed class MachineController : IAsyncDisposable
 
     private async Task DisconnectUnsafeAsync()
     {
+        try { _framingCts?.Cancel(); } catch { }
+        if (_framingTask != null) { try { await _framingTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { } }
+
         try { _jobCts?.Cancel(); } catch { }
         if (_jobTask != null) { try { await _jobTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { } }
 
@@ -121,6 +128,15 @@ public sealed class MachineController : IAsyncDisposable
             _transport = null;
         }
 
+        lock (_ackLock)
+        {
+            while (_syncAckWaiters.Count > 0)
+                _syncAckWaiters.Dequeue().TrySetCanceled();
+            _inFlightLineLengths.Clear();
+            _inFlightBytes = 0;
+        }
+
+        _framingCts?.Dispose(); _framingCts = null; _framingTask = null;
         _jobCts?.Dispose(); _jobCts = null; _jobTask = null;
         _sessionCts?.Dispose(); _sessionCts = null; _rxTask = null; _pollTask = null;
 
@@ -131,6 +147,7 @@ public sealed class MachineController : IAsyncDisposable
 
     public async Task EmergencyStopAsync()
     {
+        try { _framingCts?.Cancel(); } catch { }
         try { _jobCts?.Cancel(); } catch { }
         _isPaused = false;
         if (_transport is { IsConnected: true })
@@ -142,6 +159,13 @@ public sealed class MachineController : IAsyncDisposable
                 await _transport.SendLineAsync(_driver.BuildLaserOffCommand());
             }
             catch { }
+        }
+        lock (_ackLock)
+        {
+            while (_syncAckWaiters.Count > 0)
+                _syncAckWaiters.Dequeue().TrySetCanceled();
+            _inFlightLineLengths.Clear();
+            _inFlightBytes = 0;
         }
         LogConsole("[EMERGENCY STOP] Laser desligado (M5) e Soft-Reset enviado.");
         _jobProgress = _jobProgress with { IsRunning = false, IsPaused = false };
@@ -230,6 +254,114 @@ public sealed class MachineController : IAsyncDisposable
     {
         await SendImmediateCommandAsync(_driver.BuildSettingWriteCommand(key, value), ct);
         _grblSettings[key] = value;
+    }
+
+    public async Task CancelFramingAsync()
+    {
+        var cts = _framingCts;
+        var task = _framingTask;
+        bool wasActive = task is { IsCompleted: false };
+
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+        }
+
+        bool timedOut = false;
+        if (task != null)
+        {
+            try { await task.WaitAsync(TimeSpan.FromSeconds(1.5)); }
+            catch (TimeoutException) { timedOut = true; }
+            catch { }
+        }
+
+        if (wasActive && timedOut && _transport is { IsConnected: true })
+        {
+            try { await _transport.SendLineAsync(_driver.BuildLaserOffCommand()); } catch { }
+        }
+
+        cts?.Dispose();
+        if (ReferenceEquals(_framingCts, cts)) _framingCts = null;
+        if (ReferenceEquals(_framingTask, task)) _framingTask = null;
+    }
+
+    public async Task StartFramingAsync(string framingGCode, CancellationToken ct = default)
+    {
+        if (_transport is not { IsConnected: true })
+            throw new InvalidOperationException("Máquina não conectada.");
+        if (IsJobRunning)
+            throw new InvalidOperationException("Não é possível fazer framing durante a execução de um trabalho.");
+
+        var lines = framingGCode
+            .Replace("\r\n", "\n")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .Where(l => l.Length > 0 && !l.StartsWith(';'))
+            .ToList();
+
+        if (lines.Count == 0) return;
+
+        await _framingLock.WaitAsync(ct);
+        try
+        {
+            await CancelFramingAsync();
+            _framingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var token = _framingCts.Token;
+            _framingTask = Task.Run(() => RunFramingLoopAsync(lines, token), CancellationToken.None);
+        }
+        finally
+        {
+            _framingLock.Release();
+        }
+    }
+
+    public async Task RunFramingAsync(string framingGCode, CancellationToken ct = default)
+    {
+        await StartFramingAsync(framingGCode, ct);
+        var task = _framingTask;
+        if (task != null)
+            await task;
+    }
+
+    private async Task RunFramingLoopAsync(List<string> lines, CancellationToken ct)
+    {
+        LogConsole($"[FRAMING] Executando contorno ({lines.Count} comandos)...");
+        try
+        {
+            foreach (var line in lines)
+            {
+                ct.ThrowIfCancellationRequested();
+                await SendLineWithAckAsync(line, TimeSpan.FromSeconds(15), ct);
+            }
+            LogConsole("[FRAMING] Concluído.");
+        }
+        catch (OperationCanceledException)
+        {
+            LogConsole("[FRAMING] Cancelado.");
+            if (_transport is { IsConnected: true })
+            {
+                try { await SendLineWithAckAsync(_driver.BuildLaserOffCommand(), TimeSpan.FromSeconds(2), CancellationToken.None); }
+                catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            LogConsole($"[FRAMING ERROR] {ex.Message}");
+            if (_transport is { IsConnected: true })
+            {
+                try { await _transport.SendLineAsync(_driver.BuildLaserOffCommand(), CancellationToken.None); }
+                catch { }
+            }
+        }
+    }
+
+    private async Task SendLineWithAckAsync(string line, TimeSpan timeout, CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_ackLock) _syncAckWaiters.Enqueue(tcs);
+
+        await _transport!.SendLineAsync(line, ct);
+        await tcs.Task.WaitAsync(timeout, ct);
     }
 
     public Task StartStreamingAsync(IEnumerable<string> gcodeLines, StreamingMode mode = StreamingMode.Buffered, CancellationToken ct = default)
@@ -373,7 +505,7 @@ public sealed class MachineController : IAsyncDisposable
             try
             {
                 await QueryStatusAsync(ct);
-                await Task.Delay(IsJobRunning ? 150 : 350, ct);
+                await Task.Delay(IsJobRunning || IsFraming ? 100 : 350, ct);
             }
             catch (OperationCanceledException) { break; }
             catch { await Task.Delay(500, ct); }
@@ -433,7 +565,8 @@ public sealed class MachineController : IAsyncDisposable
             {
                 _syncAckWaiters.Dequeue().TrySetResult(ok);
             }
-            _completedLines++;
+            if (IsJobRunning)
+                _completedLines++;
         }
     }
 
@@ -456,5 +589,6 @@ public sealed class MachineController : IAsyncDisposable
     {
         await EmergencySafeShutdownAsync();
         _lifecycleLock.Dispose();
+        _framingLock.Dispose();
     }
 }

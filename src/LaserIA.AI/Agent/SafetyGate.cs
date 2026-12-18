@@ -246,9 +246,10 @@ public sealed class SafetyGate
                     return new(false, "Nenhum trabalho carregado para mostrar área.", action.Type);
 
                 var framingGCode = FramingGenerator.GenerateFramingGCode(
-                    ws.Document, action.FramingMode, action.FramingSpeed, action.FramingPowerS, ws.Settings.Machine.MaxPwm, action.FramingLoops);
-                await ws.Machine.SendImmediateCommandAsync(framingGCode, ct);
-                return new(true, "Enquadramento (framing) enviado para a máquina.", action.Type);
+                    ws.Document, action.FramingMode, action.FramingSpeed, action.FramingPowerS, ws.Settings.Machine.MaxPwm, action.FramingLoops,
+                    ws.Machine.Telemetry.WorkX, ws.Machine.Telemetry.WorkY);
+                await ws.Machine.StartFramingAsync(framingGCode, ct);
+                return new(true, "Enquadramento (framing) iniciado na máquina.", action.Type);
             }
 
             case PhysicalActionType.StartJob:

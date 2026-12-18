@@ -75,7 +75,7 @@ public sealed class VirtualGrblEmulatorTransport : IMachineTransport
                 var dtMin = (now - lastTick).TotalMinutes;
                 lastTick = now;
 
-                string? completedOk = null;
+                var acks = new List<string>();
                 lock (_stateLock)
                 {
                     if (_holdRequested)
@@ -84,11 +84,11 @@ public sealed class VirtualGrblEmulatorTransport : IMachineTransport
                         continue;
                     }
 
-                    if (!_hasActiveMove && _motionQueue.Count > 0)
+                    while (!_hasActiveMove && _motionQueue.Count > 0)
                     {
                         var nextLine = _motionQueue.Dequeue();
                         PrepareNextCommandLocked(nextLine);
-                        completedOk = "ok";
+                        acks.Add("ok");
                     }
 
                     if (_hasActiveMove)
@@ -126,8 +126,8 @@ public sealed class VirtualGrblEmulatorTransport : IMachineTransport
                     }
                 }
 
-                if (completedOk != null)
-                    await _incoming.Writer.WriteAsync(completedOk, ct);
+                foreach (var ack in acks)
+                    await _incoming.Writer.WriteAsync(ack, ct);
             }
             catch (OperationCanceledException) { break; }
         }
@@ -135,6 +135,9 @@ public sealed class VirtualGrblEmulatorTransport : IMachineTransport
 
     private void PrepareNextCommandLocked(string line)
     {
+        if (line.StartsWith(';'))
+            return;
+
         if (line.StartsWith("$J=", StringComparison.OrdinalIgnoreCase))
         {
             var sub = GCodeParser.ParseLine(line[3..]);

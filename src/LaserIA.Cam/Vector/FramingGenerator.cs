@@ -24,7 +24,9 @@ public static class FramingGenerator
         int speedMmMin,
         int guidePowerS,
         int maxPwm,
-        int loops = 1)
+        int loops = 1,
+        double? startFromX = null,
+        double? startFromY = null)
     {
         var bounds = doc.TotalBounds.IsValid && !doc.DrawingBounds.IsValid ? doc.TotalBounds : doc.DrawingBounds;
         if (!bounds.IsValid)
@@ -35,17 +37,22 @@ public static class FramingGenerator
         {
             if (doc.HasCutAround && doc.CutAroundPolygon.Count >= 3)
             {
-                poly = doc.CutAroundPolygon.ToList();
+                poly = ResampleClosedPolygon(doc.CutAroundPolygon, 48);
             }
             else
             {
                 var pts = doc.GetBurningPointsSample(12000);
-                poly = pts.Count >= 3 ? ComputeConvexHull(pts) : BuildBoundingBoxPoly(bounds);
+                poly = pts.Count >= 3 ? ResampleClosedPolygon(ComputeConvexHull(pts), 48) : BuildBoundingBoxPoly(bounds);
             }
         }
         else
         {
             poly = BuildBoundingBoxPoly(bounds);
+        }
+
+        if (startFromX.HasValue && startFromY.HasValue && poly.Count > 1)
+        {
+            poly = RotatePolygonToNearestVertex(poly, startFromX.Value, startFromY.Value);
         }
 
         int safeS = ClampSafeGuidePowerS(guidePowerS, maxPwm);
@@ -56,6 +63,7 @@ public static class FramingGenerator
         sb.AppendLine($"; === LaserIA Framing ({mode}, {loopCount}x) ===");
         sb.AppendLine("G90");
         sb.AppendLine("G21");
+        sb.AppendLine("M5 S0");
         sb.AppendLine($"F{speed}");
         sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "G0 X{0:0.###} Y{1:0.###}", poly[0].X, poly[0].Y));
 
@@ -71,6 +79,48 @@ public static class FramingGenerator
 
         sb.AppendLine("M5 S0");
         return sb.ToString();
+    }
+
+    private static List<(double X, double Y)> ResampleClosedPolygon(IReadOnlyList<(double X, double Y)> poly, int maxPoints)
+    {
+        if (poly.Count <= maxPoints)
+            return poly.ToList();
+
+        var result = new List<(double X, double Y)>(maxPoints);
+        double step = (double)poly.Count / maxPoints;
+        for (int i = 0; i < maxPoints; i++)
+        {
+            int idx = Math.Min(poly.Count - 1, (int)Math.Floor(i * step));
+            result.Add(poly[idx]);
+        }
+        return result;
+    }
+
+    private static List<(double X, double Y)> RotatePolygonToNearestVertex(IReadOnlyList<(double X, double Y)> poly, double x, double y)
+    {
+        int bestIdx = 0;
+        double bestDistSq = double.MaxValue;
+        for (int i = 0; i < poly.Count; i++)
+        {
+            double dx = poly[i].X - x;
+            double dy = poly[i].Y - y;
+            double dSq = dx * dx + dy * dy;
+            if (dSq < bestDistSq)
+            {
+                bestDistSq = dSq;
+                bestIdx = i;
+            }
+        }
+
+        if (bestIdx == 0)
+            return poly.ToList();
+
+        var rotated = new List<(double X, double Y)>(poly.Count);
+        for (int i = bestIdx; i < poly.Count; i++)
+            rotated.Add(poly[i]);
+        for (int i = 0; i < bestIdx; i++)
+            rotated.Add(poly[i]);
+        return rotated;
     }
 
     public static List<(double X, double Y)> BuildBoundingBoxPoly(BoundingBox b) => new()

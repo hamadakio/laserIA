@@ -18,6 +18,7 @@ export class Canvas2DRenderer {
     this.laserX = 0;
     this.laserY = 0;
     this.trail = [];
+    this._workspaceSig = '';
 
     // Camera view transform: screenX = offsetX + worldX * scale; screenY = offsetY - worldY * scale (Y-up!)
     this.scale = 1.6;
@@ -36,9 +37,18 @@ export class Canvas2DRenderer {
   setWorkspace(state) {
     this.bedW = state.bedWidthMm || 400;
     this.bedH = state.bedHeightMm || 400;
-    this.segments = state.segments || [];
+    const nextSegs = state.segments || [];
+    const nextBounds = state.snapshot?.drawingBounds || null;
+    const sig = nextBounds?.isValid
+      ? `${nextBounds.minX.toFixed(3)},${nextBounds.minY.toFixed(3)},${nextBounds.maxX.toFixed(3)},${nextBounds.maxY.toFixed(3)},${nextSegs.length}`
+      : `empty,${nextSegs.length}`;
+    if (sig !== this._workspaceSig) {
+      this._workspaceSig = sig;
+      this.trail = [];
+    }
+    this.segments = nextSegs;
     this.cutPolygon = state.cutAroundPolygon || [];
-    this.bounds = state.snapshot?.drawingBounds || null;
+    this.bounds = nextBounds;
     this.render();
   }
 
@@ -239,9 +249,42 @@ export class Canvas2DRenderer {
     const dx = this.isDraggingJob ? this.dragAccum.dx : 0;
     const dy = this.isDraggingJob ? this.dragAccum.dy : 0;
 
+    // Used Bed Area Highlight (drawn live under the job as it moves)
+    let areaInfo = null;
+    if (this.bounds?.isValid) {
+      const minX = this.bounds.minX + dx;
+      const maxX = this.bounds.maxX + dx;
+      const minY = this.bounds.minY + dy;
+      const maxY = this.bounds.maxY + dy;
+      const outOfBed = minX < -0.05 || minY < -0.05 || maxX > this.bedW + 0.05 || maxY > this.bedH + 0.05;
+      const [xMin, yBot] = this.worldToScreen(minX, minY);
+      const [xMax, yTop] = this.worldToScreen(maxX, maxY);
+      areaInfo = { minX, maxX, minY, maxY, outOfBed, xMin, xMax, yTop, yBot };
+
+      ctx.save();
+      ctx.fillStyle = outOfBed
+        ? 'rgba(239, 68, 68, 0.15)'
+        : `rgba(16, 185, 129, ${this.isDraggingJob ? 0.14 : 0.08})`;
+      if (this.cutPolygon.length >= 3) {
+        ctx.beginPath();
+        const [f0x, f0y] = this.worldToScreen(this.cutPolygon[0].x + dx, this.cutPolygon[0].y + dy);
+        ctx.moveTo(f0x, f0y);
+        for (let i = 1; i < this.cutPolygon.length; i++) {
+          const [fx, fy] = this.worldToScreen(this.cutPolygon[i].x + dx, this.cutPolygon[i].y + dy);
+          ctx.lineTo(fx, fy);
+        }
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.fillRect(xMin, yTop, xMax - xMin, yBot - yTop);
+      }
+      ctx.restore();
+    }
+
     for (let i = 0; i < this.segments.length; i++) {
       const s = this.segments[i];
       if (s.k === 0 && !this.showTravels) continue;
+      if (i === 0 && s.k === 0 && Math.abs(s.x1) < 1e-6 && Math.abs(s.y1) < 1e-6) continue;
 
       const [sx1, sy1] = this.worldToScreen(s.x1 + dx, s.y1 + dy);
       const [sx2, sy2] = this.worldToScreen(s.x2 + dx, s.y2 + dy);
@@ -283,15 +326,46 @@ export class Canvas2DRenderer {
       ctx.restore();
     }
 
-    // Job Bounding Box
-    if (this.bounds?.isValid) {
-      const [xMin, yBot] = this.worldToScreen(this.bounds.minX + dx, this.bounds.minY + dy);
-      const [xMax, yTop] = this.worldToScreen(this.bounds.maxX + dx, this.bounds.maxY + dy);
+    // Job Bounding Box, Corner Brackets & Live Used Bed Area Label
+    if (areaInfo) {
+      const { minX, maxX, minY, maxY, outOfBed, xMin, xMax, yTop, yBot } = areaInfo;
+      const boxColor = outOfBed ? 'rgba(248, 113, 113, 0.95)' : 'rgba(52, 211, 153, 0.85)';
+
       ctx.save();
       ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = 'rgba(129, 140, 248, 0.7)';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = boxColor;
+      ctx.lineWidth = 1.2;
       ctx.strokeRect(xMin, yTop, xMax - xMin, yBot - yTop);
+
+      // Solid 8px L-shaped corner brackets
+      ctx.setLineDash([]);
+      ctx.lineWidth = 2.2;
+      const bLen = Math.min(8, Math.max(2, Math.min(xMax - xMin, yBot - yTop) * 0.35));
+      ctx.beginPath();
+      ctx.moveTo(xMin, yTop + bLen); ctx.lineTo(xMin, yTop); ctx.lineTo(xMin + bLen, yTop);
+      ctx.moveTo(xMax - bLen, yTop); ctx.lineTo(xMax, yTop); ctx.lineTo(xMax, yTop + bLen);
+      ctx.moveTo(xMin, yBot - bLen); ctx.lineTo(xMin, yBot); ctx.lineTo(xMin + bLen, yBot);
+      ctx.moveTo(xMax - bLen, yBot); ctx.lineTo(xMax, yBot); ctx.lineTo(xMax, yBot - bLen);
+      ctx.stroke();
+
+      // Live used bed area pill badge
+      const label = `${outOfBed ? '⚠ FORA DA MESA • ' : 'Área: '}${(maxX - minX).toFixed(1)}×${(maxY - minY).toFixed(1)} mm  (X ${minX.toFixed(1)}–${maxX.toFixed(1)} • Y ${minY.toFixed(1)}–${maxY.toFixed(1)})`;
+      ctx.font = '600 11px Consolas, monospace';
+      const padX = 7;
+      const boxW = ctx.measureText(label).width + padX * 2;
+      const boxH = 19;
+      const pillX = Math.max(4, Math.min(w - boxW - 4, (xMin + xMax) * 0.5 - boxW * 0.5));
+      const pillY = yTop > 28 ? yTop - boxH - 6 : yBot + 6;
+      ctx.fillStyle = outOfBed ? 'rgba(127, 29, 29, 0.92)' : 'rgba(15, 23, 42, 0.9)';
+      ctx.strokeStyle = boxColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(pillX, pillY, boxW, boxH, 5);
+      else ctx.rect(pillX, pillY, boxW, boxH);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = outOfBed ? '#fecaca' : '#a7f3d0';
+      ctx.fillText(label, pillX + padX, pillY + 13.5);
       ctx.restore();
     }
 
