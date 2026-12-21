@@ -9,8 +9,7 @@ using LaserIA.Core.Settings;
 using LaserIA.Machine.Controller;
 using LaserIA.Machine.Transports;
 using LaserIA.Server.Services;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 using Xunit;
 
 namespace LaserIA.Tests;
@@ -140,13 +139,14 @@ public sealed class GeminiAndSafetyGateTests
             var cam = new CameraStateService(settings);
             var ws = new WorkspaceStateService(settings, mc, cam);
 
-            using var img = new Image<Rgba32>(48, 48, Color.White);
+            using var img = new SKBitmap(48, 48, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            img.Erase(SKColors.White);
             for (int y = 8; y < 40; y++)
                 for (int x = 12; x < 36; x++)
-                    img[x, y] = new Rgba32(15, 15, 15, 255);
-            using var ms = new MemoryStream();
-            img.SaveAsPng(ms);
-            ws.LoadActiveImage(ms.ToArray(), "sample.png", autoBuildInitialEngraving: true);
+                    img.SetPixel(x, y, new SKColor(15, 15, 15, 255));
+            using var skImg = SKImage.FromBitmap(img);
+            using var data = skImg.Encode(SKEncodedImageFormat.Png, 100);
+            ws.LoadActiveImage(data.ToArray(), "sample.png", autoBuildInitialEngraving: true);
 
             var executor = new AiToolExecutor(ws, materials, new SafetyGate());
 
@@ -296,13 +296,14 @@ public sealed class GeminiAndSafetyGateTests
             var cam = new CameraStateService(settings);
             var ws = new WorkspaceStateService(settings, mc, cam);
 
-            using var img = new Image<Rgba32>(120, 60, Color.White);
+            using var img = new SKBitmap(120, 60, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            img.Erase(SKColors.White);
             for (int y = 5; y < 55; y++)
                 for (int x = 45; x < 75; x++)
-                    img[x, y] = new Rgba32(10, 10, 10, 255);
-            using var ms = new MemoryStream();
-            img.SaveAsPng(ms);
-            ws.LoadActiveImage(ms.ToArray(), "kanji.png", autoBuildInitialEngraving: true);
+                    img.SetPixel(x, y, new SKColor(10, 10, 10, 255));
+            using var skImg = SKImage.FromBitmap(img);
+            using var data = skImg.Encode(SKEncodedImageFormat.Png, 100);
+            ws.LoadActiveImage(data.ToArray(), "kanji.png", autoBuildInitialEngraving: true);
 
             var executor = new AiToolExecutor(ws, materials, new SafetyGate());
 
@@ -511,13 +512,14 @@ public sealed class GeminiAndSafetyGateTests
             var cam = new CameraStateService(settings);
             var ws = new WorkspaceStateService(settings, mc, cam);
 
-            using var img = new Image<Rgba32>(80, 60, Color.White);
+            using var img = new SKBitmap(80, 60, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            img.Erase(SKColors.White);
             for (int y = 10; y < 50; y++)
                 for (int x = 10; x < 70; x++)
-                    img[x, y] = new Rgba32(10, 10, 10, 255);
-            using var ms = new MemoryStream();
-            img.SaveAsPng(ms);
-            ws.LoadActiveImage(ms.ToArray(), "cut_shape.png", autoBuildInitialEngraving: true);
+                    img.SetPixel(x, y, new SKColor(10, 10, 10, 255));
+            using var skImg = SKImage.FromBitmap(img);
+            using var data = skImg.Encode(SKEncodedImageFormat.Png, 100);
+            ws.LoadActiveImage(data.ToArray(), "cut_shape.png", autoBuildInitialEngraving: true);
 
             // User resizes to 55mm wide, moves to X=140 Y=170, and previously had a CutAround active
             ws.PositionOrTransformJob(moveToX: 140, moveToY: 170, centerOnBed: false, resetToOrigin: false, translateDx: null, translateDy: null, rotateDeg: null, scaleFactor: null, targetWidthMm: 55, targetHeightMm: null);

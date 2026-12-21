@@ -1,8 +1,10 @@
-# ⚡ LaserIA — Estúdio Laser CNC AI-First
+# ⚡ LaserIA — Estúdio Laser CNC Industrial & AI-First
 
-O **LaserIA** é uma reescrita moderna, modular e **AI-First** do LaserGRBL, construída do zero em **C# / .NET 8**, **ASP.NET Core 8**, **WPF + Microsoft Edge WebView2** e **Visualizador GPU 2D/3D (Canvas HiDPI + WebGL)**.
+O **LaserIA** é um estúdio CNC laser moderno, modular e **AI-First**, construído em **C# / .NET 8**, **ASP.NET Core 8**, **WPF + Microsoft Edge WebView2** e **Visualizador GPU 2D/3D (Canvas HiDPI + WebGL)**.
 
-O foco central é operar todo o fluxo de criação, calibração, posicionamento e gravação/corte por **linguagem natural (texto, voz PT-BR e visão multimodal)** usando a API oficial do **Google Gemini** com sua própria chave de API — mantendo **100% das ferramentas manuais** acessíveis em gavetas retráteis quando desejar controle fino.
+Opere todo o fluxo de criação, calibração, posicionamento, inspeção visual e gravação/corte por **linguagem natural (texto, voz PT-BR e visão multimodal)** usando **Google Gemini**, **modelos locais (Ollama / LM Studio / OpenAI-compatible)** ou **Roteamento Híbrido Local ↔ Nuvem** — mantendo **100% das ferramentas manuais e o painel ⚡ Pro Studio** sempre à mão.
+
+> **Licença 100% livre de dependências pagas**: processamento gráfico migrado integralmente para **SkiaSharp 3.119.4** (MIT), geometria booleana com **Clipper2 1.4.0** e códigos com **QRCoder 1.6.0**.
 
 ---
 
@@ -10,12 +12,11 @@ O foco central é operar todo o fluxo de criação, calibração, posicionamento
 
 - [Arquitetura do Sistema](#arquitetura-do-sistema)
 - [Estrutura da Solução](#estrutura-da-solução)
-- [Experiência AI-First com Google Gemini](#experiência-ai-first-com-google-gemini)
-- [Segurança Física (`SafetyGate`) e Credenciais](#segurança-física-safetygate-e-credenciais)
-- [Visualização 2D / 3D e Ferramentas Manuais](#visualização-2d--3d-e-ferramentas-manuais)
-- [Máquinas, Firmwares e Câmera Wi-Fi](#máquinas-firmwares-e-câmera-wi-fi)
+- [Pro Studio — 5 Pilares Industriais](#pro-studio--5-pilares-industriais)
+- [IA Guardiã da TTS-10 Pro & Catálogo de 12 Máquinas](#ia-guardiã-da-tts-10-pro--catálogo-de-12-máquinas)
+- [IA Híbrida, Voz Mãos-Livres & 44 Tools](#ia-híbrida-voz-mãos-livres--44-tools)
+- [Monitoramento Mobile (`/monitor.html`) & Segurança](#monitoramento-mobile-monitorhtml--segurança)
 - [Pré-requisitos e Execução](#pré-requisitos-e-execução)
-- [Primeiros Passos & Exemplos de Prompts](#primeiros-passos--exemplos-de-prompts)
 - [API REST & WebSocket](#api-rest--websocket)
 - [Testes Automatizados](#testes-automatizados)
 
@@ -25,53 +26,53 @@ O foco central é operar todo o fluxo de criação, calibração, posicionamento
 
 ```mermaid
 flowchart TB
-    subgraph UI["Apresentação (Desktop + Rede Local + Celular)"]
+    subgraph UI["Apresentação (Desktop + LAN + Celular)"]
         Desktop["LaserIA.Desktop\n(WPF + WebView2 Nativo)"]
-        Browser["Navegador / Tablet na Wi-Fi\n(http://IP-LAN:5078)"]
-        PhoneCam["Celular via QR Code\n(http://IP-LAN:5078/camera.html)"]
+        Browser["Navegador / Tablet Wi-Fi\n(http://IP-LAN:5078)"]
+        Monitor["Monitor Mobile ao Vivo\n(/monitor.html)"]
+        PhoneCam["Câmera Wi-Fi QR Code\n(/camera.html)"]
     end
 
     subgraph Server["LaserIA.Server (ASP.NET Core 8 — Kestrel)"]
-        REST["Minimal APIs REST & SSE\n/api/ai, /api/cam, /api/workspace,\n/api/machine, /api/materials, /api/camera"]
-        WS["WebSocket Hub (/ws)\nTelemetria, Progresso, Console,\nCanvas e Frames da Câmera"]
-        Front["Frontend ES2022 (wwwroot/)\nCanvas 2D HiDPI + WebGL 3D +\nCopiloto Gemini + 8 Gavetas Manuais"]
+        REST["Minimal APIs REST & SSE\nWorkspace, CAM, Machine, AI,\nAdvancedRoutes, Tts10AiRoutes"]
+        WS["WebSocket Hub (/ws)\nTelemetria, Progresso, Sentinela,\nFoco Manual & Câmera"]
+        Front["Frontend ES2022 (wwwroot/)\nCanvas 2D + WebGL 3D (Cilindro/Cone) +\nPro Studio + Bancada Voz + Copiloto IA"]
     end
 
-    subgraph AI["LaserIA.AI (Motor Gemini Nativo)"]
-        Gemini["GeminiClient\n(REST + SSE Streaming + Visão +\nÁudio + ThoughtSignature)"]
-        Agent["LaserAiAgent\n(Loop Agêntico + 24 Tools)"]
-        Safety["SafetyGate\n(Confirmação Obrigatória +\nLimites da Mesa + Trava Framing)"]
+    subgraph AI["LaserIA.AI (Híbrido Local ↔ Nuvem)"]
+        Unified["UnifiedAiClient\n(Gemini + Ollama + OpenAI-compat)"]
+        Agent["LaserAiAgent (44 Tools)\n+ Roteamento Híbrido + ProgramGuide"]
+        Agents["VisionAutoCalibrator, MachineVisualDoctor,\nPhotoStudioAutoCurator, OrderToBatchParser,\nMaterialScientistService"]
+        Safety["SafetyGate + MaterialPhysicsGuard\n(Bloqueio Tóxico + Confirmação Física)"]
     end
 
     subgraph CAM["LaserIA.Cam & LaserIA.Camera"]
-        Raster["PhotoStudio + Raster\n(Line2Line, Dithering, Potrace, Centerline)"]
-        Vector["SVG/DXF + Camadas LightBurn +\nCutAround (Clipper2) + QuickShapes +\nParametricCraft + Jig + TestGrid"]
-        Cam["CameraStateService + QRCoder +\nPerspectiveCalibrator (Homografia 4 Pontos)"]
+        Raster["SkiaSharp: PhotoStudio (RemoveBG),\nStampRamp, SpotOptimizer, Mockups"]
+        Vector["Clipper2 + QRCoder: CutAround (Lead-In/Out,\nOvercut, Picote), Rotary Cone/Split, Box,\nLivingHinge, Inlay, Slicer 3D, Nesting, Sketch"]
+        Cam["ScrapDetector, PrintAndCutAligner,\nAutoRework, OrientationPCA, ObjectToCutout,\nVisualSafetySentinel"]
     end
 
     subgraph Machine["LaserIA.Machine & LaserIA.Core"]
-        Core["GCodeDocument / Parser / Layers /\nMaterials + Memória / SecretStore DPAPI"]
-        Drivers["Drivers: GRBL 1.1/HAL,\nMarlin, Smoothieware, VigoWork"]
-        Transports["Transports: USB Serial, Wi-Fi Telnet,\nESP8266 WS, Emulador GRBL 1.1 Virtual"]
+        Core["GCodeDocument (X/Y/Z/A), Layers (M7/M8/M9),\nMachineProfileCatalog (12 máquinas),\nHourMeter, LensHealth, Recovery, History"]
+        Drivers["GRBL 1.1/HAL, Marlin,\nSmoothieware, VigoWork"]
+        Transports["Serial USB, Telnet, ESP8266 WS,\nESP32 TF Card HTTP, Emulador GRBL Virtual"]
     end
 
     Desktop --> Front
     Browser --> Front
+    Monitor <--> WS
     PhoneCam --> REST
     Front <--> REST
     Front <--> WS
     REST --> Agent
-    WS --> Agent
-    Agent <--> Gemini
+    Agent <--> Unified
     Agent --> Safety
+    Agent --> Agents
     Agent --> CAM
-    Agent --> Core
-    Safety --> Drivers
     CAM --> Core
-    Core --> Drivers
+    Safety --> Drivers
     Drivers --> Transports
     Cam --> WS
-    Cam -.->|"Snapshot calibrado"| Gemini
 ```
 
 ---
@@ -80,96 +81,97 @@ flowchart TB
 
 | Projeto | Target | Responsabilidade |
 |---|---|---|
-| `src/LaserIA.Core` | `net8.0` | AST e parser G-code (`G0/G1/G2/G3`, arcos, bounds, estimativa de tempo, transformações e ordem `1º Gravação -> 2º CutAround`), `LaserLayer`, biblioteca e histórico de aprendizado de materiais (`MaterialLibraryService`), `AppSettings` e criptografia `SecretStore` (DPAPI). |
-| `src/LaserIA.Machine` | `net8.0` | Transportes (`SerialTransport`, `TelnetTransport`, `Esp8266WebSocketTransport`, `VirtualGrblEmulatorTransport`), drivers (`GrblDriver`, `MarlinDriver`, `SmoothieDriver`, `VigoWorkDriver`), `MachineController` (`Buffered` 128B / `Synchronous` / `RepeatOnError`, overrides, jog, `$$`), `WifiDiscoveryService` e `RotaryCalculator`. |
-| `src/LaserIA.Cam` | `net8.0` | Processamento com `SixLabors.ImageSharp` (`PhotoStudioProcessor`, `DitheringEngine`, `PotraceTracer`, `CenterlineTracer`, `RasterGCodeGenerator`), `SvgImporter` (camadas estilo LightBurn e scanline `Fill`), `DxfImporter`, `CutAroundGenerator` (`Clipper2`), `HersheyFontEngine` (com suporte a acentos PT-BR), `QuickShapesGenerator`, `ParametricCraftGenerator`, `KeychainJigGenerator`, `MaterialTestGenerator` e `FramingGenerator`. |
-| `src/LaserIA.Camera` | `net8.0` | Recepção de frames da câmera do celular, geração de QR Code (`QRCoder`) e calibração de perspectiva por 4 pontos com matriz de homografia 3×3 (`PerspectiveCalibrator`). |
-| `src/LaserIA.AI` | `net8.0` | Cliente nativo REST/SSE do Google Gemini (`GeminiClient` com suporte multimodal e preservação de `thoughtSignature`), `AiToolRegistry` (24 ferramentas tipadas), `AiToolExecutor`, `SafetyGate` e `LaserAiAgent`. |
-| `src/LaserIA.Server` | `net8.0` | Host ASP.NET Core 8 (`LaserIaHostBuilder`), Minimal APIs REST/SSE, `WebSocketHub` (`/ws`), `WorkspaceStateService` e frontend modular em `wwwroot/`. |
-| `src/LaserIA.Desktop` | `net8.0-windows` | Aplicação WPF nativa com `Microsoft.Web.WebView2` hospedando o servidor em-processo, exibindo URL Wi-Fi local e garantindo desligamento seguro do laser ao fechar. |
-| `tests/LaserIA.Tests` | `net8.0` | Suíte xUnit cobrindo G-code, emulador e drivers, geradores CAM, homografia da câmera, biblioteca/aprendizado de materiais, DPAPI, cliente Gemini e `SafetyGate`. |
+| `src/LaserIA.Core` | `net8.0` | `GCodeDocument`/`Parser` (eixos `X/Y/Z/A`), `LaserLayer` (`AirAssistLevel` `Off`/`M7`/`M8`, `LeadIn/Out`, `Overcut`, `Perforation`, `ZOffsetMm`), `MaterialLibraryService`, **`MaterialPhysicsGuard`** (`450 nm`), **`MachineProfileCatalog`** (12 máquinas), `RotaryProfileSettings`, `VisualSentinelSettings`, `LaserHourMeterService`, `LensHealthHistoryService`, `JobHistoryService`, `JobRecoveryService`, `JobCostEstimate`, `LaserProjectPackage` (`.laseria`) e `SecretStore` (DPAPI). |
+| `src/LaserIA.Machine` | `net8.0` | Transportes (`SerialTransport`, `TelnetTransport`, `Esp8266WebSocketTransport`, **`Esp32SdCardClient`** `/upload` + `[ESP220]`, `VirtualGrblEmulatorTransport`), drivers (`GRBL`, `Marlin`, `Smoothie`, `VigoWork`), `MachineController` (streaming `Buffered`/`Sync`, retorno automático `0,0`, pós-exaustão e pausa assistida `@MANUAL_Z_STEP`), **`RotaryProfileService`** (`$$` backup/restore + 4º eixo `A` em graus/mm), `RotaryCalculator` (Full-Wrap 360°) e `WifiDiscoveryService`. |
+| `src/LaserIA.Cam` | `net8.0` | **`SkiaSharp 3.119.4`** + **`Clipper2 1.4.0`** + **`QRCoder 1.6.0`**: `PhotoStudioProcessor` (`RemoveBackground`), `SpotAndKinematicsOptimizer` (`0,08 mm` + Dual-Y), `StampRampGenerator`, `ProductMockupRenderer`, `RotaryGeometryEngine` (Cone Warp & Split-Marking), `VectorPathOptimizer` (Lead-In/Out, Overcut, Picote, Kerf, Tabs), `CutAroundGenerator`, `SvgImporter`, `DxfImporter`, `TrueTypeFontEngine`, `BoxFingerJointGenerator`, `LivingHingeGenerator`, `PuzzleAndMandalaGenerator`, `InlayGenerator`, `StlObjSlicer`, `TrueShapeNester`, `PassThroughSplitter`, `BatchCodeGenerator` (QR URL/Pix/Wi-Fi, Code 128B, Serial), `KeychainJigGenerator` (2 etapas + Zig-Zag + CSV), `SketchToLaserConverter`, `MaterialTestGenerator` (Matriz, Corte, Shake, Rampa, Desfoque Z×Vel, Micro-Calibração `3×3 cm`) e `FramingGenerator` (`BoundingBox`, `RubberBand`, `RotaryCenterline`). |
+| `src/LaserIA.Camera` | `net8.0` | `CameraStateService`, `PerspectiveCalibrator` (homografia 4 pontos), `ScrapDetector` (Otsu bimodal), `PrintAndCutAligner` (cruzes fiduciais 2D), `VisualSafetySentinel` (chama/fumaça/deslocamento), `AutoReworkAnalyzer`, `WorkpieceOrientationDetector` (PCA) e `ObjectToCutoutExtractor` (`Clipper2`). |
+| `src/LaserIA.AI` | `net8.0` | `UnifiedAiClient` (Gemini + Ollama + OpenAI-compat), `ProgramGuideBuilder` (`Complete`/`Compact`/`Custom`), `AiToolRegistry` (**44 tools**), `AiToolExecutor` (modularizado em parciais `.Cam`, `.System`, `.Advanced`, `.Tts10`), `SafetyGate`, `LaserAiAgent` (Orquestração Dual + **Roteamento Híbrido Local ↔ Nuvem**), `VisionAutoCalibrator`, `MachineVisualDoctor`, `PhotoStudioAutoCurator`, `OrderToBatchParser` e `MaterialScientistService`. |
+| `src/LaserIA.Server` | `net8.0` | Host ASP.NET Core 8 (`LaserIaHostBuilder`), Minimal APIs (`WorkspaceRoutes`, `CamRoutes`, `MachineRoutes`, `AiRoutes`, `MonitorAndSettingsRoutes`, `AdvancedRoutes`, `Tts10AiRoutes`), `WebSocketHub`, `NotificationService` (ntfy/Telegram/Webhook), `JobLifecycleTracker` e frontend ES2022 (`index.html`, `monitor.html`, `camera.html`, `canvas2d.js`, `canvas3d.js`, `advanced-ui.js`, `workbench-voice.js`, `ai-copilot.js`, `manual-dock.js`, `app.js`). |
+| `src/LaserIA.Desktop` | `net8.0-windows` | Aplicação WPF nativa com WebView2 hospedando o servidor em-processo e desligamento seguro do laser ao fechar. |
+| `tests/LaserIA.Tests` | `net8.0` | **108 testes xUnit** em 12 suítes cobrindo todo o ecossistema CAM, visão, máquina, IA e segurança. |
 
 ---
 
-## Experiência AI-First com Google Gemini
+## Pro Studio — 5 Pilares Industriais
 
-- **Modelo padrão & seleção dinâmica**: configurado por padrão com `gemini-3.5-flash-lite` e listagem automática de todos os modelos compatíveis com `generateContent` disponíveis na sua chave via `POST /api/ai/models` (priorizando `gemini-3.5-*` e `gemini-3-*`).
-- **Streaming em tempo real**: respostas entregues via SSE (`streamGenerateContent?alt=sse`) com preservação de `thoughtSignature` nos fluxos multi-tool.
-- **Voz em PT-BR**: botão **🎤 Falar** usa Web Speech API com fallback para gravação de áudio (`MediaRecorder`) enviada diretamente como `inlineData` ao Gemini; opção **🔊** lê as respostas em voz alta.
-- **Visão Multimodal**: o Gemini analisa automaticamente a imagem carregada na mesa e, quando marcado **📸 Incluir Câmera** (ou via tool `capture_camera_view`), inspeciona a foto calibrada da mesa real para sugerir posicionamento e ajustes.
-- **Aprendizado Contínuo de Materiais**: feedbacks após testes (*Perfeito*, *Claro demais*, *Escuro demais*, *Não cortou*, *Carbonizou*) são gravados em `%APPDATA%\LaserIA\material_history.json` e ajustam automaticamente seus presets em `materials.json`.
+Clique em **⚡ Pro Studio** na barra superior para acessar:
 
-### Ferramentas do Copiloto (24 Tools)
-
-- **Leitura, Visão & Simulação**: `get_workspace_state`, `capture_camera_view`, `list_materials`, `read_grbl_settings`, `simulate_job_summary`.
-- **Criação & CAM (preview imediato na mesa)**: `enhance_active_image`, `configure_image_engraving`, `configure_svg_layers`, `configure_cut_around`, `position_transform_job`, `create_quick_shape`, `create_custom_craft`, `create_keychain_jig`, `create_material_test_grid`, `configure_rotary_axis`, `save_material_preset`, `record_material_feedback`, `export_gcode`, `clear_workspace`.
-- **Ações Físicas Protegidas (`SafetyGate`)**: `request_framing`, `request_start_job`, `request_machine_action`, `request_job_control`, `request_update_grbl_setting`.
-
----
-
-## Segurança Física (`SafetyGate`) e Credenciais
-
-- **Confirmação obrigatória**: a IA **nunca** move os eixos nem dispara o laser sem confirmação explícita do usuário no **Card de Segurança** (botão *Confirmar e Executar* ou confirmação explícita por texto/voz).
-- **Verificações automáticas**: valida conexão ativa, estado `Idle`/`Check`, presença de trabalho válido e emite alertas caso o job ultrapasse `0..BedWidthMm × 0..BedHeightMm` ou corte sem Air Assist.
-- **Trava de potência no Framing**: a potência guia do enquadramento é limitada por código em `<= min(50, 5% do MaxPWM)`.
-- **Parada de Emergência**: o botão **🛑 STOP**, a tecla `ESC` e o fechamento da janela desktop executam `EmergencySafeShutdownAsync()` (`M5` + Soft-Reset `0x18`, encerrando o envio e fechando o transporte).
-- **Proteção da Chave de API**: a chave do Google Gemini é criptografada via **Windows DPAPI (`ProtectedData`, `CurrentUser`)** em `%APPDATA%\LaserIA\settings.json`.
-
----
-
-## Visualização 2D / 3D e Ferramentas Manuais
-
-- **Canvas 2D HiDPI**: zoom no cursor, pan, grade adaptativa e réguas em mm, eixos de origem, cores por camada/intensidade PWM, destaque tracejado para `CutAround`, overlay da câmera calibrada, arrastar peça diretamente na mesa, cursor do laser ao vivo e rastro de execução.
-- **Visualizador 3D WebGL**: rotação orbital, pan (`Shift+arrastar`), zoom, grade 3D e distinção espacial entre deslocamentos `G0` e queima/corte `G1`.
-- **8 Gavetas Manuais (Dock Esquerdo)**:
-  1. **📁 Img**: upload de imagens/SVG/DXF/G-code, PhotoStudio (brilho, contraste, gama, white clip, auto-contraste, inversão, máscara circular) e conversor Raster (`Line2Line`, `Dithering`, `Vectorize`, `Centerline`).
-  2. **🎨 Camadas**: edição por camada estilo LightBurn (`Line`/`Fill`, velocidade, potência, passadas, ativar/desativar).
-  3. **✂️ Corte**: `CutAround` (`Rectangle`, `RoundedRectangle`, `Circle`, `Ellipse`, `Contour` via Clipper2), margem, passadas, Z-step e Air Assist.
-  4. **⭐ Formas**: criador paramétrico de chaveiros/tags/plaquinhas e gabarito multi-peças `Keychain Jig`.
-  5. **🧪 Testes**: matriz Velocidade × Potência, teste de corte, teste mecânico (*Shake/Backlash*) e calculadora de Eixo Rotativo (`Roller` / `Chuck`).
-  6. **🎮 Máquina**: conexão Serial COM / Wi-Fi Telnet / ESP8266 WS / Emulador, scanner Wi-Fi, Jog XY, overrides em tempo real, console G-code e `$$`.
-  7. **📷 Câmera**: QR Code para celular, controle de opacidade do overlay e calibração de perspectiva em 4 pontos.
-  8. **📚 Materiais**: biblioteca pesquisável e registro manual de feedback de testes.
+1. **🔄 Rotativo Pro**
+   - Alternância em 1 clique **Perfil Mesa Plana ↔ Perfil Rotativo** com backup e restauração automática dos parâmetros GRBL (`$20, $21, $22, $101, $111, $121`).
+   - Suporte a **4º eixo `A`** (grblHAL / FluidNC) em **graus** (padrão) ou `mm`.
+   - **Cone / Taper Warp** (projeção cônica em arco para vetores e imagens raster), **Split-Marking** antideslizamento em faixas monotônicas, **X-Scan vs. Y-Scan**, cálculo **Full-Wrap 360°** ($C = \pi D + \text{overlap}$) e **`Framing` de Linha Central**.
+   - **Preview 3D WebGL** interativo de cilindro/tronco de cone com toolpath curvado e **marcador visual da alça/logo original (`0°–360°`)**.
+2. **✂ Acabamento CAM**
+   - **Lead-In / Lead-Out** pelo lado do descarte, **Overcut**, **Modo Picote / Vinco**, **Defocus Z**, **Kerf**, **Tabs de retenção** e **Air Assist por camada (`Off`/`M7`/`M8`)**.
+   - **Baixo Relevo real em Madeira/MDF** (`DeepUniform` e `DepthMap3D` com `CrossHatch` e `CleanupPass`).
+   - **Modo Rampa para Carimbos de Borracha** (Distance Transform 2D euclidiano + espelhamento horizontal + inversão + `CutAround`).
+   - **Matriz Desfoque Z × Velocidade** + presets especiais (Aço Inox térmico/spray, Acrílico Fosco `+2 mm`, Vidro, Azulejo NWT e Espelho traseiro).
+3. **🧩 Geradores & 3D**
+   - **Caixas Finger-Joint** (Aberta, Tampa Encaixe, Deslizante, Dobradiça Articulada, Display) com divisórias internas, espessura real do paquímetro e kerf automático.
+   - **Dobradiças Flexíveis (`Living Hinges`)** (Intercalada, Wave, Diamante) com cálculo de **raio mínimo seguro** e alerta de fratura.
+   - **Quebra-Cabeças (`Jigsaw`)**, **Pinos-Guia Mandala** e **Modo Marchetaria (`Auto-Inlay`)** (base fêmea + inserto macho espelhado com kerf invertido).
+   - **QR Codes vetoriais** (URL, **Pix EMV CRC16**, Wi-Fi), **Código de Barras Code 128B** e **Numeração Serial** integrados ao CSV de gabaritos de chaveiros.
+   - **Slicer 3D (`STL` Binário/ASCII e `OBJ`)** em **Camadas Empilháveis** ou **Grade Waffle** com numeração de montagem, **True-Shape Nesting** multi-ângulo (`Clipper2`) e **Pass-Through Automático**.
+4. **👁 Visão & Sentinela**
+   - **Retalhos (`Scrap-Aware Placement`)** via câmera retificada.
+   - **Print & Cut Óptico** (cruzes fiduciais + transformação afim/similaridade 2D).
+   - **Auto-Calibração Pós-Teste** via visão multimodal atualizando a biblioteca de materiais.
+   - **Sentinela Visual de Segurança**: monitora chama persistente multi-frame, fumaça densa (queda de Laplaciano) e deslocamento da peça — ação padrão **`EmergencyStop` (`M5 + Reset`)**, configurável para `Pause` ou `AlertOnly`, com banner crítico no Studio, `/monitor.html` e push.
+5. **🛠 Oficina & Manutenção**
+   - **Pós-Exaustão configurável** (`0/15/30/60 s`, comandos `M7`/`M9` customizáveis) com contagem regressiva ao vivo.
+   - **Horímetro Ponderado do Laser** (`maintenance.json`): horas reais ponderadas não-linearmente pela potência média, alertas preventivos de **Limpeza da Lente**, **Verificação de Correias** e **Lubrificação de Guias**.
+   - **Recuperação de Trabalho** (*Retomar da linha N*), **Histórico de Produção**, **Estimador de Custos/Energia** e **Salvar/Abrir Projeto (`.laseria`)**.
 
 ---
 
-## Máquinas, Firmwares e Câmera Wi-Fi
+## IA Guardiã da TTS-10 Pro & Catálogo de 12 Máquinas
 
-- **Firmwares suportados**: `GRBL` (`GRBL 1.1` / `grblHAL` / `Ortur` / `FluidNC`), `Marlin`, `Smoothieware` e `VigoWork`.
-- **Transportes**: `SerialTransport` (`System.IO.Ports`), `TelnetTransport` (TCP), `Esp8266WebSocketTransport` (`ws://.../81`) e `VirtualGrblEmulatorTransport` (emulador completo integrado com buffer de 128 bytes, simulação cinemática em tempo real, `$H`, `$X`, `G92`, `$$` e overrides).
-- **Câmera Wi-Fi**: abra `/camera.html` no celular via QR Code (na mesma rede Wi-Fi) para enviar fotos únicas ou streaming contínuo da mesa; calibre os 4 cantos na aba **📷 Câmera** para retificação de perspectiva exata em milímetros.
+Na 6ª aba **🤖 IA TTS-10** do Pro Studio:
+
+- **Catálogo de 12 Máquinas (1 clique)**: `TwoTrees TTS-10 Pro (300×300, 10W, spot 0,08 mm, foco manual 23 mm)`, `TTS-55 Pro`, `TS2 20W`, `Sculpfun S9`, `S30 Pro 10W`, `S30 Pro Max 20W`, `Atomstack A10 Pro`, `A20 Pro`, `Ortur Laser Master 3`, `xTool D1 Pro 20W`, `Creality Falcon2 22W` e `K40 CO2 40W`. Preserva seus custos financeiros e IP ESP32.
+- **Escudo Físico `450 nm` (`MaterialPhysicsGuard`)**: bloqueia imediatamente via `SafetyGate` materiais tóxicos/perigosos (`PVC`, `vinil`, `policarbonato/Lexan`, `ABS`, `PTFE/Teflon`, `isopor`, `fibra de vidro`); em diodo azul orienta preparo obrigatório para vidro, acrílico cristal/branco, espelho e azulejo.
+- **Co-Piloto de Foco Manual (`23 mm` / Z-Step Humano)**: diretiva `; @MANUAL_Z_STEP` pausa entre passadas (`WaitingManualFocus`), desliga o laser e avisa por voz TTS, Studio e `/monitor.html` (com botão **✓ Confirmar Foco**).
+- **Otimizador do Spot `0,08 mm` & Anti-Ringing Dual-Y**: calcula passo ideal (`L/mm` e `mm`) conforme detalhe da imagem e sensibilidade térmica do material, limitando aceleração `$121`.
+- **Visão Closed-Loop**: **Retoque Cirúrgico (`Auto-Rework`)**, **Posicionamento Semântico por inclinação PCA**, **Objeto Real → Berço (`Object-to-Cutout`)**, **Médico Visual** e **Histórico de Saúde da Lente (`lens_health.json`)**.
+- **IA Criativa & Comercial**: **Auto-Curadoria PhotoStudio** (com remoção de fundo `RemoveBackground`), **Sketch no Papel → SVG Multi-Camadas (`Sketch-to-Laser`)**, **Parser de Pedidos WhatsApp → Orçamento + Lote** e **Estúdio de Mockups Fotorrealistas** (renderização instantânea local em `SkiaSharp` para MDF, Pinus, Couro Marrom/Preto, Ardósia, Acrílico Preto e Copo Térmico Preto + legenda comercial opcional via Gemini).
+- **ESP32 Cartão TF Offline**: analisa o peso do job (`≥ 50.000` linhas ou `≥ 20 min`), faz upload multipart (`/upload`) e inicia execução autônoma (`[ESP220]/arquivo.nc`).
+- **Agente Cientista de Materiais (`3×3 cm`)**: mini-matriz ultracompacta posicionada no canto escolhido da mesa para economizar chapa.
+
+---
+
+## IA Híbrida, Voz Mãos-Livres & 44 Tools
+
+- **Multi-Provedor**: Google Gemini (`gemini-3.5-flash-lite` padrão), **Ollama** (`/api/tags` + `/api/chat`) e endpoints **OpenAI-compatible** (LM Studio, vLLM, etc.).
+- **Orquestrador Híbrido Local ↔ Nuvem**: comandos curtos/texto vão para o modelo local (custo zero); visão, fotos, `Auto-Rework`, `Médico Visual`, `Sketch` e `Mockup` vão direto para o Gemini na nuvem — com **fallback transparente para Gemini** se o servidor local estiver offline.
+- **Pré-Configuração do Guia do Programa**: perfis `Complete`, `Compact` ou `Custom` com manifesto automático de ferramentas.
+- **Modo Bancada Contínuo por Voz PT-BR (`🎙 Bancada Voz`)**: atalhos locais sem latência (*"parar tudo"*, *"sobe/desce/direita/esquerda X mm"*, *"marca origem"*, *"framing contorno"*, *"velocidade menos 10%"*, *"pausar"*, *"retomar"*, *"foco ajustado"*) com confirmação vocal curta no `SafetyGate`.
+- **44 Ferramentas Tipadas**: leitura/visão, geração CAM, gabaritos, rotativo, caixas/hinges/jigsaw/inlay, códigos vetoriais, Pass-Through, escudo físico, spot optimizer, micro-calibração `3×3 cm`, mockups, ESP32 TF, saúde da lente, horímetro e ações físicas protegidas pelo `SafetyGate`.
+
+---
+
+## Monitoramento Mobile (`/monitor.html`) & Segurança
+
+- Acesse `http://IP-LOCAL:5078/monitor.html` pelo QR Code no topo do app para acompanhar `%`, ETA, linha G-code atual, **mini-mapa 2D com overlay da câmera**, contagem de **pós-exaustão**, alertas de **manutenção**, banner crítico da **Sentinela Visual**, botão **✓ Confirmar Foco** e controles remotos protegidos por **PIN opcional** (`X-LaserIA-Pin`).
+- Notificações externas opcionais via **ntfy**, **Telegram** ou **Webhook**.
+- Credenciais (chave Gemini, chave local, token Telegram) criptografadas com **Windows DPAPI (`CurrentUser`)** em `%APPDATA%\LaserIA\settings.json`.
+- Parada de Emergência (`🛑 STOP`, `ESC`, voz `"parar tudo"` ou fechamento da janela desktop) envia `M5` + Soft-Reset `0x18` imediatamente e **nunca** executa retorno para `0,0`.
 
 ---
 
 ## Pré-requisitos e Execução
 
-- **Windows 10/11** com **.NET 8 SDK** (ou superior) e **Microsoft Edge WebView2 Runtime**.
+- **Windows 10/11**, **.NET 8 SDK** e **Microsoft Edge WebView2 Runtime**.
 
-### Executar como App Desktop Nativo (Recomendado)
+### Desktop Nativo (Recomendado)
 ```powershell
-dotnet run --project d:\Projetos\laserIA\src\LaserIA.Desktop
+dotnet run --project src/LaserIA.Desktop
 ```
-A janela nativa abre automaticamente e exibe na barra de título o endereço Wi-Fi local (ex.: `http://192.168.x.x:5078`) para acesso via navegador/tablet e pareamento da câmera do celular.
 
-### Executar apenas o Servidor Web (Headless)
+### Servidor Web (Headless)
 ```powershell
-dotnet run --project d:\Projetos\laserIA\src\LaserIA.Server
+dotnet run --project src/LaserIA.Server
 ```
-Acesse `http://127.0.0.1:5078` no navegador.
-
----
-
-## Primeiros Passos & Exemplos de Prompts
-
-1. Clique em **⚙ API & Máquina** no topo direito.
-2. Cole sua chave de API do Google AI Studio (`AIza...`), clique em **Testar Chave** (a lista **Modelo Gemini** é carregada automaticamente pela sua conta), ajuste os dados da sua mesa/laser e clique em **Salvar Configurações**.
-3. Clique em **🧪 Emulador** para testar instantaneamente sem hardware ligado (ou conecte sua controladora na gaveta **🎮 Máquina**).
-4. Experimente comandos naturais no Copiloto Gemini:
-   - *"Crie um chaveiro redondo de 45mm com o nome Maria e furo de 4mm para MDF 3mm"*
-   - *"Prepare esta imagem para gravar em MDF 3mm com 80mm de largura, centralizada, e corte um retângulo arredondado em volta com 2mm de margem"*
-   - *"Olhe a mesa pela câmera e posicione a gravação em cima da peça de madeira"*
-   - *"O corte no compensado 3mm não atravessou no final, ajuste meu preset com mais uma passada"*
-   - *"Mostre a área na mesa"* → confirme no card → *"Pode iniciar"* → confirme no card.
+Acesse `http://127.0.0.1:5078` no navegador (ou clique em **🧪 Emulador** para testar sem hardware).
 
 ---
 
@@ -177,18 +179,19 @@ Acesse `http://127.0.0.1:5078` no navegador.
 
 | Área | Endpoints Principais |
 |---|---|
-| **Workspace & Arquivos** | `GET /api/workspace/state`, `POST /api/workspace/upload`, `GET /api/workspace/image-preview`, `GET /api/workspace/export-gcode`, `POST /api/workspace/transform`, `POST /api/workspace/clear` |
-| **CAM** | `POST /api/cam/raster`, `POST /api/cam/photostudio`, `POST /api/cam/layers`, `POST /api/cam/cutaround`, `POST /api/cam/quickshape`, `POST /api/cam/craft`, `POST /api/cam/jig`, `POST /api/cam/material-test`, `POST /api/cam/cutting-test`, `POST /api/cam/shake-test` |
-| **Máquina** | `GET /api/machine/ports`, `GET /api/machine/status`, `POST /api/machine/connect`, `POST /api/machine/disconnect`, `POST /api/machine/jog`, `POST /api/machine/command`, `POST /api/machine/action/{action}`, `POST /api/machine/override`, `GET/POST /api/machine/grbl-settings`, `GET /api/machine/wifi-scan`, `POST /api/machine/rotary-calc` |
-| **IA Gemini** | `POST /api/ai/chat-stream`, `POST /api/ai/confirm/{actionId}`, `POST /api/ai/cancel`, `POST /api/ai/reset`, `GET/POST /api/ai/models`, `POST /api/ai/test-key` |
-| **Materiais & Câmera** | `GET/POST/DELETE /api/materials`, `POST /api/materials/feedback`, `GET /api/camera/status`, `GET /api/camera/qrcode`, `POST /api/camera/frame`, `GET /api/camera/frame.jpg`, `POST /api/camera/calibrate` |
-| **Configurações & Tempo Real** | `GET/POST /api/settings`, `WS /ws` |
+| **Workspace & Projetos** | `GET /api/workspace/state`, `POST /api/workspace/upload`, `GET /api/workspace/project/export`, `POST /api/workspace/project/import`, `GET /api/workspace/export-gcode`, `POST /api/workspace/transform`, `POST /api/workspace/clear` |
+| **CAM & Geradores** | `POST /api/cam/raster`, `/photostudio`, `/layers`, `/cutaround`, `/quickshape`, `/craft`, `/jig/*` (incl. `parse-csv`, `engrave-batch`), `/material-test`, `/cutting-test`, `/shake-test`, `/ramp-test`, `/defocus-test`, `/micro-calibrate`, `/optimize-spot`, `/box-generator`, `/living-hinge`, `/puzzle`, `/mandala-pins`, `/inlay`, `/stamp-ramp`, `/batch-code`, `/slice-3d`, `/nest`, `/pass-through/split`, `/sketch-to-laser`, `/mockup`, `GET /api/cam/fonts` |
+| **Máquina, Rotativo & ESP32** | `GET /api/machine/ports`, `/status`, `/catalog`, `POST /api/machine/catalog/apply/{id}`, `/connect`, `/disconnect`, `/jog`, `/command`, `/action/{action}`, `/override`, `/manual-focus/confirm`, `GET/POST /api/machine/grbl-settings`, `/rotary/profile`, `POST /api/machine/rotary/frame-centerline`, `/cam/rotary/transform`, `/recovery`, `/resume-checkpoint`, `GET /api/machine/esp32-sd/check`, `/files`, `POST /upload`, `/run` |
+| **IA, Visão & Segurança** | `POST /api/ai/chat-stream`, `/confirm/{actionId}`, `/cancel`, `/reset`, `/models`, `/test-key`, `/vision-calibrate-test`, `/visual-doctor`, `/curate-photostudio`, `/parse-order`, `POST /api/safety/check-material`, `/api/camera/scrap-detect`, `/scrap-place`, `/print-cut/align`, `/auto-rework`, `/semantic-place`, `/object-to-cutout`, `GET/POST /api/camera/sentinel/*` |
+| **Monitor, Manutenção & Config** | `GET /api/monitor/status`, `/preview`, `/qrcode`, `POST /api/monitor/action/{action}`, `/api/notifications/test`, `GET /api/maintenance/status`, `/lens-health`, `POST /api/maintenance/reset/{taskId}`, `/lens-health/sample`, `GET/POST /api/settings`, `GET/POST/DELETE /api/materials`, `/api/history`, `WS /ws` |
 
 ---
 
 ## Testes Automatizados
 
 ```powershell
-dotnet build d:\Projetos\laserIA\LaserIA.sln
-dotnet test d:\Projetos\laserIA\tests\LaserIA.Tests\LaserIA.Tests.csproj --verbosity normal
+dotnet build LaserIA.sln -c Release --nologo
+dotnet test LaserIA.sln -c Release --no-build --nologo --verbosity normal
 ```
+
+Resultado atual em `Release`: **0 avisos, 0 erros** e **108/108 testes xUnit aprovados** (`GCodeDocumentTests`, `MachineEmulatorAndDriversTests`, `CamGeneratorsTests`, `CameraHomographyTests`, `MaterialMemoryTests`, `GeminiAndSafetyGateTests`, `NewFeaturesTests`, `ExtraImprovementsTests`, `RotaryProTests`, `IndustrialProcessesTests`, `StructuralGeneratorsTests`, `VisionAndWorkshopTests`, `Tts10PhysicsTests`, `ClosedLoopVisionTests`, `CreativeCommerceTests`, `Esp32HybridOrchestratorTests`).

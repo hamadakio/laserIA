@@ -25,6 +25,8 @@ public sealed class QuickShapeRequest
     public double InnerRadiusMm { get; set; } = 12;
     public string Text { get; set; } = "LASERIA";
     public double TextHeightMm { get; set; } = 10;
+    public string FontFamily { get; set; } = TrueTypeFontEngine.HersheyLabel;
+    public bool FontFill { get; set; } = false;
 
     public int GridCols { get; set; } = 1;
     public int GridRows { get; set; } = 1;
@@ -96,7 +98,7 @@ public static class QuickShapesGenerator
                             EmitLoop(sb, BuildStar(ox + req.RadiusMm, oy + req.RadiusMm, req.RadiusMm, req.InnerRadiusMm, Math.Clamp(req.Sides, 3, 24)), speed, sVal, laserMode);
                             break;
                         case QuickShapeKind.Text:
-                            HersheyFontEngine.AppendTextGCode(sb, req.Text, ox + unitW * 0.5, oy + unitH * 0.5, req.TextHeightMm, speed, sVal, laserMode);
+                            TrueTypeFontEngine.AppendTextGCode(sb, req.Text, ox + unitW * 0.5, oy + unitH * 0.5, req.TextHeightMm, speed, sVal, laserMode, req.FontFamily, req.FontFill);
                             break;
                     }
                 }
@@ -113,7 +115,7 @@ public static class QuickShapesGenerator
         QuickShapeKind.Rectangle => (Math.Max(1, r.WidthMm), Math.Max(1, r.HeightMm)),
         QuickShapeKind.Circle => (Math.Max(1, r.DiameterMm), Math.Max(1, r.DiameterMm)),
         QuickShapeKind.Polygon or QuickShapeKind.Star => (Math.Max(2, r.RadiusMm * 2), Math.Max(2, r.RadiusMm * 2)),
-        QuickShapeKind.Text => HersheyFontEngine.MeasureText(r.Text, r.TextHeightMm),
+        QuickShapeKind.Text => TrueTypeFontEngine.MeasureText(r.Text, r.TextHeightMm, r.FontFamily),
         _ => (40, 40)
     };
 

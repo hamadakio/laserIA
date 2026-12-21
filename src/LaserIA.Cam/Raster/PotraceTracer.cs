@@ -1,27 +1,17 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-
 namespace LaserIA.Cam.Raster;
 
 public static class PotraceTracer
 {
-    public static List<List<(double X, double Y)>> TraceContours(Image<L8> gray, int threshold = 128, double simplifyEps = 0.6)
+    public static List<List<(double X, double Y)>> TraceContours(GrayscaleImage gray, int threshold = 128, double simplifyEps = 0.6)
     {
         int w = gray.Width;
         int h = gray.Height;
         var mask = new bool[h, w];
 
-        gray.ProcessPixelRows(accessor =>
-        {
-            for (int y = 0; y < h; y++)
-            {
-                var row = accessor.GetRowSpan(y);
-                for (int x = 0; x < w; x++)
-                    mask[y, x] = row[x].PackedValue < threshold;
-            }
-        });
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                mask[y, x] = gray[x, y] < threshold;
 
-        // Extract boundary grid edges (marching squares edge segments on pixel corners)
         var edges = new Dictionary<(int x, int y), List<(int x, int y)>>();
         void AddEdge((int x, int y) a, (int x, int y) b)
         {
@@ -34,13 +24,9 @@ public static class PotraceTracer
             for (int x = 0; x < w; x++)
             {
                 if (!mask[y, x]) continue;
-                // Top edge (x,y) -> (x+1,y)
                 if (y == 0 || !mask[y - 1, x]) AddEdge((x, y), (x + 1, y));
-                // Right edge (x+1,y) -> (x+1,y+1)
                 if (x == w - 1 || !mask[y, x + 1]) AddEdge((x + 1, y), (x + 1, y + 1));
-                // Bottom edge (x+1,y+1) -> (x,y+1)
                 if (y == h - 1 || !mask[y + 1, x]) AddEdge((x + 1, y + 1), (x, y + 1));
-                // Left edge (x,y+1) -> (x,y)
                 if (x == 0 || !mask[y, x - 1]) AddEdge((x, y + 1), (x, y));
             }
         }

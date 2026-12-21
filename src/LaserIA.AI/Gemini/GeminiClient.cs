@@ -12,6 +12,13 @@ public interface IGeminiClient
 {
     Task<List<GeminiModelInfo>> ListModelsAsync(string apiKey, int timeoutSeconds = 30, CancellationToken ct = default);
     Task<string> TestConnectionAsync(string apiKey, string modelId, int timeoutSeconds = 30, CancellationToken ct = default);
+    Task<List<GeminiModelInfo>> ListModelsForSettingsAsync(GeminiSettings settings, string? overrideApiKey = null, CancellationToken ct = default) =>
+        ListModelsAsync(string.IsNullOrWhiteSpace(overrideApiKey) ? settings.GetApiKey() : overrideApiKey.Trim(), settings.TimeoutSeconds, ct);
+    Task<string> TestConnectionForSettingsAsync(GeminiSettings settings, string? overrideApiKey = null, string? overrideModelId = null, CancellationToken ct = default) =>
+        TestConnectionAsync(
+            string.IsNullOrWhiteSpace(overrideApiKey) ? settings.GetApiKey() : overrideApiKey.Trim(),
+            string.IsNullOrWhiteSpace(overrideModelId) ? settings.GetActiveModelId() : overrideModelId.Trim(),
+            settings.TimeoutSeconds, ct);
     IAsyncEnumerable<GeminiStreamEvent> StreamChatAsync(
         GeminiSettings settings,
         string systemInstruction,
@@ -481,6 +488,8 @@ public sealed class GeminiClient : IGeminiClient
         new("gemini-3.5-flash", "Gemini 3.5 Flash", "Alta velocidade e precisão multimodal"),
         new("gemini-3.5-pro", "Gemini 3.5 Pro", "Raciocínio avançado e visão complexa"),
         new("gemini-3-flash", "Gemini 3 Flash", "Equilíbrio velocidade/qualidade"),
+        new("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite (Econômico)", "Menor e ultra rápido para tarefas diretas"),
+        new("gemini-2.0-flash-lite", "Gemini 2.0 Flash-Lite (Leve)", "Modelo compacto legado"),
         new("gemini-2.5-pro", "Gemini 2.5 Pro", "Modelo legado Pro")
     };
 }

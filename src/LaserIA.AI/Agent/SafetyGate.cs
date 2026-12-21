@@ -1,6 +1,8 @@
 using System.Globalization;
 using LaserIA.AI.Workspace;
 using LaserIA.Cam.Vector;
+using LaserIA.Core.Jobs;
+using LaserIA.Core.Materials;
 using LaserIA.Machine.Controller;
 
 namespace LaserIA.AI.Agent;
@@ -11,7 +13,9 @@ public enum PhysicalActionType
     StartJob = 1,
     MachineAction = 2,
     JobControl = 3,
-    UpdateGrblSetting = 4
+    UpdateGrblSetting = 4,
+    ResumeJob = 5,
+    StartEsp32SdJob = 6
 }
 
 public enum MachineQuickAction
@@ -58,6 +62,13 @@ public sealed class PendingSafetyAction
     // GRBL Setting
     public int SettingNumber { get; init; }
     public double SettingValue { get; init; }
+
+    // Resume checkpoint
+    public int ResumeFromLine { get; init; } = 1;
+    public List<string>? ResumeLines { get; init; }
+    public string? ResumeJobName { get; init; }
+    public double ResumeEstimatedSeconds { get; init; }
+    public string? SdFileName { get; init; }
 }
 
 public sealed record SafetyExecutionResult(bool Success, string Message, PhysicalActionType ActionType);
@@ -73,9 +84,12 @@ public sealed class SafetyGate
     {
         var snap = ws.GetSnapshotInfo();
         var mp = ws.Settings.Machine;
-        var fMode = string.Equals(mode?.Trim(), "RubberBand", StringComparison.OrdinalIgnoreCase)
-            ? FramingMode.RubberBand
-            : FramingMode.BoundingBox;
+        var fMode = mode?.Trim().ToLowerInvariant() switch
+        {
+            "rubberband" or "contour" or "contorno" => FramingMode.RubberBand,
+            "rotarycenterline" or "centerline" or "linha-central" => FramingMode.RotaryCenterline,
+            _ => FramingMode.BoundingBox
+        };
 
         int speed = Math.Clamp(speedMmMin ?? mp.DefaultFramingSpeed, 100, 15000);
         int safeS = FramingGenerator.ClampSafeGuidePowerS(guidePowerS ?? mp.DefaultFramingPowerS, mp.MaxPwm);
@@ -147,6 +161,12 @@ public sealed class SafetyGate
 
             if (snap.CutAround.Enabled && !snap.CutAround.AirAssist)
                 warnings.Add("Air Assist está desligado no CutAround (pode causar fumaça ou marcação na borda).");
+
+            var matCheck = MaterialPhysicsGuard.Evaluate(ws.Document.JobName, ws.Settings.Machine.LaserType);
+            if (matCheck.Verdict == MaterialSafetyVerdict.BlockedToxic)
+                warnings.Insert(0, $"BLOQUEADO ({matCheck.DetectedMaterial}): {matCheck.Reason}");
+            else if (matCheck.Verdict == MaterialSafetyVerdict.RequiresSurfacePrep)
+                warnings.Add($"PREPARO OBRIGATÓRIO ({matCheck.DetectedMaterial}): {matCheck.RecommendedAction}");
         }
 
         if (!ws.Machine.IsConnected)
@@ -233,6 +253,39 @@ public sealed class SafetyGate
         };
     }
 
+    public PendingSafetyAction CreateResumeJobAction(IWorkspaceContext ws, JobCheckpoint? cp, int? fromLine = null)
+    {
+        var warnings = new List<string>();
+        if (!ws.Machine.IsConnected) warnings.Add("Máquina desconectada.");
+        if (cp == null || cp.Lines.Count == 0)
+        {
+            warnings.Add("Nenhum trabalho interrompido salvo para retomar.");
+            return new PendingSafetyAction
+            {
+                Type = PhysicalActionType.ResumeJob,
+                Title = "Confirmar: Retomar Trabalho",
+                Summary = "Nenhum checkpoint encontrado.",
+                Warnings = warnings
+            };
+        }
+
+        int lineNum = Math.Clamp(fromLine ?? Math.Max(1, cp.LastCompletedLine + 1), 1, cp.Lines.Count);
+        if (!ws.Machine.CanStartJob)
+            warnings.Add($"Estado atual da máquina ({ws.Machine.Telemetry.RawState}) não permite iniciar agora.");
+
+        return new PendingSafetyAction
+        {
+            Type = PhysicalActionType.ResumeJob,
+            Title = $"Confirmar: Retomar '{cp.JobName}' da linha {lineNum}/{cp.Lines.Count}",
+            Summary = $"O LaserIA reconstruirá posição X/Y, velocidade e Air Assist e retomará '{cp.JobName}' a partir da linha {lineNum} de {cp.Lines.Count}.",
+            Warnings = warnings,
+            ResumeFromLine = lineNum,
+            ResumeLines = new List<string>(cp.Lines),
+            ResumeJobName = cp.JobName,
+            ResumeEstimatedSeconds = cp.EstimatedSeconds
+        };
+    }
+
     public async Task<SafetyExecutionResult> ExecuteConfirmedAsync(PendingSafetyAction action, IWorkspaceContext ws, CancellationToken ct = default)
     {
         if (!ws.Machine.IsConnected)
@@ -256,10 +309,24 @@ public sealed class SafetyGate
             {
                 if (ws.Document.IsEmpty)
                     return new(false, "Nenhum trabalho carregado.", action.Type);
+                var guard = MaterialPhysicsGuard.Evaluate(ws.Document.JobName, ws.Settings.Machine.LaserType);
+                if (guard.Verdict == MaterialSafetyVerdict.BlockedToxic)
+                    return new(false, $"BLOQUEADO PELO ESCUDO FÍSICO: {guard.DetectedMaterial} — {guard.Reason}", action.Type);
                 if (!ws.Machine.CanStartJob)
                     return new(false, $"Máquina ocupada ou em alarme ({ws.Machine.Telemetry.RawState}).", action.Type);
 
-                await ws.Machine.StartStreamingAsync(ws.Document.GetExecutableLines(), StreamingMode.Buffered, ct);
+                await ws.Machine.StartStreamingAsync(
+                    ws.Document.GetExecutableLines(),
+                    StreamingMode.Buffered,
+                    ct,
+                    returnToOriginOnComplete: ws.Settings.Machine.ReturnToOriginOnJobComplete,
+                    returnX: ws.Settings.Machine.ReturnOriginXMm,
+                    returnY: ws.Settings.Machine.ReturnOriginYMm,
+                    jobName: ws.Document.JobName,
+                    estimatedDuration: ws.Document.EstimatedDuration,
+                    exhaustPostJobSeconds: ws.Settings.Machine.ExhaustPostJobSeconds,
+                    exhaustOnCmd: ws.Settings.Machine.ExhaustOnCommand,
+                    exhaustOffCmd: ws.Settings.Machine.ExhaustOffCommand);
                 return new(true, "Trabalho iniciado na máquina!", action.Type);
             }
 
@@ -312,6 +379,29 @@ public sealed class SafetyGate
             case PhysicalActionType.UpdateGrblSetting:
                 await ws.Machine.WriteGrblSettingAsync(action.SettingNumber, action.SettingValue, ct);
                 return new(true, $"Parâmetro ${action.SettingNumber}={action.SettingValue.ToString("0.###", CultureInfo.InvariantCulture)} gravado.", action.Type);
+
+            case PhysicalActionType.ResumeJob:
+            {
+                if (action.ResumeLines == null || action.ResumeLines.Count == 0)
+                    return new(false, "Nenhum trabalho salvo para retomar.", action.Type);
+                if (!ws.Machine.CanStartJob)
+                    return new(false, $"Máquina ocupada ou em alarme ({ws.Machine.Telemetry.RawState}).", action.Type);
+
+                await ws.Machine.StartStreamingAsync(
+                    action.ResumeLines,
+                    StreamingMode.Buffered,
+                    ct,
+                    returnToOriginOnComplete: ws.Settings.Machine.ReturnToOriginOnJobComplete,
+                    returnX: ws.Settings.Machine.ReturnOriginXMm,
+                    returnY: ws.Settings.Machine.ReturnOriginYMm,
+                    jobName: action.ResumeJobName ?? "Trabalho Retomado",
+                    estimatedDuration: TimeSpan.FromSeconds(Math.Max(0, action.ResumeEstimatedSeconds)),
+                    startFromLine: action.ResumeFromLine,
+                    exhaustPostJobSeconds: ws.Settings.Machine.ExhaustPostJobSeconds,
+                    exhaustOnCmd: ws.Settings.Machine.ExhaustOnCommand,
+                    exhaustOffCmd: ws.Settings.Machine.ExhaustOffCommand);
+                return new(true, $"Trabalho retomado a partir da linha {action.ResumeFromLine}/{action.ResumeLines.Count}!", action.Type);
+            }
 
             default:
                 return new(false, "Tipo de ação desconhecido.", action.Type);

@@ -19,6 +19,16 @@ export class Canvas3DRenderer {
     this.lineCount = 0;
     this.gridBuf = null;
     this.gridCount = 0;
+    this.rotaryBuf = null;
+    this.rotaryCount = 0;
+    this.rotaryConfig = {
+      enabled: false,
+      diameterLargeMm: 75,
+      diameterSmallMm: 75,
+      lengthMm: 120,
+      handleAngleDeg: 0,
+      overlapMm: 0.15
+    };
 
     if (this.gl) {
       this._initGl();
@@ -62,6 +72,7 @@ export class Canvas3DRenderer {
     this.uMvp = gl.getUniformLocation(prog, 'uMvp');
     this.lineBuf = gl.createBuffer();
     this.gridBuf = gl.createBuffer();
+    this.rotaryBuf = gl.createBuffer();
 
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
@@ -102,8 +113,79 @@ export class Canvas3DRenderer {
     this.target = [this.bedW * 0.5, this.bedH * 0.5, 0];
     this.segments = state.segments || [];
     this._buildGrid();
+    this._buildRotaryMesh();
     this._buildLines();
     this.render();
+  }
+
+  setRotaryPreview(config) {
+    this.rotaryConfig = { ...this.rotaryConfig, ...(config || {}) };
+    if (this.rotaryConfig.enabled) {
+      const len = this.rotaryConfig.lengthMm || 120;
+      const rMax = Math.max(this.rotaryConfig.diameterLargeMm || 75, this.rotaryConfig.diameterSmallMm || 75) * 0.5;
+      this.target = [len * 0.5, 0, 0];
+      this.distance = Math.max(180, len * 2.1 + rMax * 2.0);
+    } else {
+      this.target = [this.bedW * 0.5, this.bedH * 0.5, 0];
+    }
+    this._buildRotaryMesh();
+    this._buildLines();
+    this.render();
+  }
+
+  _buildRotaryMesh() {
+    if (!this.gl || !this.rotaryBuf) return;
+    if (!this.rotaryConfig.enabled) {
+      this.rotaryCount = 0;
+      return;
+    }
+
+    const cfg = this.rotaryConfig;
+    const len = Math.max(10, cfg.lengthMm || 120);
+    const r1 = Math.max(2.5, (cfg.diameterLargeMm || 75) * 0.5);
+    const r2 = Math.max(2.5, (cfg.diameterSmallMm || 75) * 0.5);
+    const segs = 48;
+    const rings = 9;
+    const data = [];
+    const pushLine = (x1, y1, z1, x2, y2, z2, r, g, b, a) => {
+      data.push(x1, y1, z1, r, g, b, a, x2, y2, z2, r, g, b, a);
+    };
+
+    const rAt = (x) => r1 + (r2 - r1) * Math.max(0, Math.min(1, x / len));
+    // Circumferential rings
+    for (let ri = 0; ri < rings; ri++) {
+      const x = (ri / (rings - 1)) * len;
+      const rad = rAt(x);
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 1) / segs) * Math.PI * 2;
+        pushLine(x, rad * Math.sin(a0), rad * Math.cos(a0), x, rad * Math.sin(a1), rad * Math.cos(a1), 0.25, 0.55, 0.85, 0.35);
+      }
+    }
+    // Longitudinal ribs
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2;
+      pushLine(0, r1 * Math.sin(ang), r1 * Math.cos(ang), len, r2 * Math.sin(ang), r2 * Math.cos(ang), 0.25, 0.55, 0.85, 0.22);
+    }
+
+    // Centerline laser reference (top of cylinder, Z+)
+    pushLine(0, 0, r1 + 0.5, len, 0, r2 + 0.5, 0.1, 0.95, 0.55, 0.9);
+
+    // Handle / original logo visual reference marker at handleAngleDeg
+    const hAng = ((cfg.handleAngleDeg || 0) * Math.PI) / 180;
+    const hr1 = r1 + 14;
+    const hr2 = r2 + 14;
+    const hx0 = len * 0.22, hx1 = len * 0.78;
+    const baseR0 = rAt(hx0), baseR1 = rAt(hx1);
+    const s = Math.sin(hAng), c = Math.cos(hAng);
+    pushLine(hx0, baseR0 * s, baseR0 * c, hx0, hr1 * s, hr1 * c, 1.0, 0.58, 0.12, 1.0);
+    pushLine(hx1, baseR1 * s, baseR1 * c, hx1, hr2 * s, hr2 * c, 1.0, 0.58, 0.12, 1.0);
+    pushLine(hx0, hr1 * s, hr1 * c, hx1, hr2 * s, hr2 * c, 1.0, 0.58, 0.12, 1.0);
+
+    const arr = new Float32Array(data);
+    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.rotaryBuf);
+    this.gl.bufferData(this.gl.ARRAY_BUFFER, arr, this.gl.STATIC_DRAW);
+    this.rotaryCount = arr.length / 7;
   }
 
   setLaserPosition(x, y, z) {
@@ -140,6 +222,30 @@ export class Canvas3DRenderer {
   _buildLines() {
     if (!this.gl) return;
     const data = [];
+    const rot = this.rotaryConfig && this.rotaryConfig.enabled;
+    const len = Math.max(10, (this.rotaryConfig && this.rotaryConfig.lengthMm) || 120);
+    const r1 = Math.max(2.5, ((this.rotaryConfig && this.rotaryConfig.diameterLargeMm) || 75) * 0.5);
+    const r2 = Math.max(2.5, ((this.rotaryConfig && this.rotaryConfig.diameterSmallMm) || 75) * 0.5);
+    const rAt = (x) => r1 + (r2 - r1) * Math.max(0, Math.min(1, x / len));
+    let minX = 0, maxX = len, minY = 0, maxY = 100;
+    if (rot && this.segments.length > 0) {
+      minX = Infinity; maxX = -Infinity; minY = Infinity; maxY = -Infinity;
+      for (let i = 0; i < this.segments.length; i++) {
+        const s = this.segments[i];
+        if (s.x1 < minX) minX = s.x1; if (s.x1 > maxX) maxX = s.x1;
+        if (s.y1 < minY) minY = s.y1; if (s.y1 > maxY) maxY = s.y1;
+      }
+    }
+    const midX = (minX + maxX) * 0.5;
+    const midY = (minY + maxY) * 0.5;
+    const mapPt = (x, y, z, zOff) => {
+      if (!rot) return [x, y, z + zOff];
+      const lx = len * 0.5 + (x - midX);
+      const rad = rAt(lx) + 0.6;
+      const theta = (y - midY) / Math.max(2.5, rad);
+      return [lx, rad * Math.sin(theta), rad * Math.cos(theta)];
+    };
+
     for (let i = 0; i < this.segments.length; i++) {
       const s = this.segments[i];
       let r = 0.22, g = 0.74, b = 0.97, a = 0.9;
@@ -155,10 +261,9 @@ export class Canvas3DRenderer {
         b = 0.95 - p * 0.7;
         a = 0.45 + p * 0.55;
       }
-      data.push(
-        s.x1, s.y1, (s.z1 || 0) + zOff, r, g, b, a,
-        s.x2, s.y2, (s.z2 || 0) + zOff, r, g, b, a
-      );
+      const p1 = mapPt(s.x1, s.y1, s.z1 || 0, zOff);
+      const p2 = mapPt(s.x2, s.y2, s.z2 || 0, zOff);
+      data.push(p1[0], p1[1], p1[2], r, g, b, a, p2[0], p2[1], p2[2], r, g, b, a);
     }
 
     const arr = new Float32Array(data);
@@ -202,7 +307,11 @@ export class Canvas3DRenderer {
       gl.drawArrays(gl.LINES, 0, count);
     };
 
-    drawBuf(this.gridBuf, this.gridCount);
+    if (this.rotaryConfig && this.rotaryConfig.enabled) {
+      drawBuf(this.rotaryBuf, this.rotaryCount);
+    } else {
+      drawBuf(this.gridBuf, this.gridCount);
+    }
     drawBuf(this.lineBuf, this.lineCount);
   }
 }

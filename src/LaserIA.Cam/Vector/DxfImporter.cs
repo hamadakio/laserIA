@@ -108,15 +108,20 @@ public static class DxfImporter
             int sVal = (int)Math.Round(0.9 * maxPwm);
             cmds.Add(GCodeParser.ParseLine($"F{layer.SpeedMmMin}", layer.Id, layer.ColorHex)!);
 
-            foreach (var ent in g)
+            var orderedEntities = g
+                .Select(ent => new SvgShapeItem(layer.ColorHex, ent.Closed, ent.Points.Select(p => (p.X - minX, p.Y - minY)).ToList()))
+                .ToList();
+            orderedEntities = VectorPathOptimizer.OptimizeSvgShapes(orderedEntities);
+
+            foreach (var ent in orderedEntities)
             {
-                var pts = ent.Points.Select(p => (p.X - minX, p.Y - minY)).ToList();
-                cmds.Add(GCodeParser.ParseLine($"G0 X{pts[0].Item1.ToString("0.###", CultureInfo.InvariantCulture)} Y{pts[0].Item2.ToString("0.###", CultureInfo.InvariantCulture)} S0", layer.Id, layer.ColorHex)!);
+                var pts = ent.Points;
+                cmds.Add(GCodeParser.ParseLine($"G0 X{pts[0].X.ToString("0.###", CultureInfo.InvariantCulture)} Y{pts[0].Y.ToString("0.###", CultureInfo.InvariantCulture)} S0", layer.Id, layer.ColorHex)!);
                 cmds.Add(GCodeParser.ParseLine($"M3 S{sVal}", layer.Id, layer.ColorHex)!);
                 for (int pi = 1; pi < pts.Count; pi++)
-                    cmds.Add(GCodeParser.ParseLine($"G1 X{pts[pi].Item1.ToString("0.###", CultureInfo.InvariantCulture)} Y{pts[pi].Item2.ToString("0.###", CultureInfo.InvariantCulture)}", layer.Id, layer.ColorHex)!);
+                    cmds.Add(GCodeParser.ParseLine($"G1 X{pts[pi].X.ToString("0.###", CultureInfo.InvariantCulture)} Y{pts[pi].Y.ToString("0.###", CultureInfo.InvariantCulture)}", layer.Id, layer.ColorHex)!);
                 if (ent.Closed)
-                    cmds.Add(GCodeParser.ParseLine($"G1 X{pts[0].Item1.ToString("0.###", CultureInfo.InvariantCulture)} Y{pts[0].Item2.ToString("0.###", CultureInfo.InvariantCulture)}", layer.Id, layer.ColorHex)!);
+                    cmds.Add(GCodeParser.ParseLine($"G1 X{pts[0].X.ToString("0.###", CultureInfo.InvariantCulture)} Y{pts[0].Y.ToString("0.###", CultureInfo.InvariantCulture)}", layer.Id, layer.ColorHex)!);
                 cmds.Add(GCodeParser.ParseLine("M5 S0", layer.Id, layer.ColorHex)!);
             }
         }

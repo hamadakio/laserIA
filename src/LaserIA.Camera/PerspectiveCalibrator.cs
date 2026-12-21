@@ -1,14 +1,9 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 
 namespace LaserIA.Camera;
 
 public static class PerspectiveCalibrator
 {
-    /// <summary>
-    /// Computes the 3x3 homography matrix mapping (x, y) in dst space to (u, v) in src space.
-    /// srcPtsNorm: 4 normalized points (0..1) corresponding to [BottomLeft, BottomRight, TopRight, TopLeft] of the laser bed.
-    /// </summary>
     public static double[,] ComputeHomography(
         (double X, double Y)[] dstPts,
         (double X, double Y)[] srcPts)
@@ -31,7 +26,6 @@ public static class PerspectiveCalibrator
             a[r2, 6] = -v * x; a[r2, 7] = -v * y; a[r2, 8] = v;
         }
 
-        // Gaussian elimination with partial pivoting
         for (int col = 0; col < 8; col++)
         {
             int pivot = col;
@@ -89,18 +83,13 @@ public static class PerspectiveCalibrator
         if (sourcePointsNorm.Length != 8)
             throw new ArgumentException("sourcePointsNorm deve ter 8 valores (4 pontos x,y).");
 
-        using var src = Image.Load<Rgb24>(rawJpegBytes);
+        using var src = SKBitmap.Decode(rawJpegBytes) ?? throw new InvalidOperationException("Falha ao decodificar frame da câmera.");
         int sw = src.Width;
         int sh = src.Height;
 
         int outW = Math.Clamp(outputWidthPx, 200, 1600);
         int outH = Math.Clamp((int)Math.Round(outW * (bedHeightMm / Math.Max(1.0, bedWidthMm))), 200, 1600);
 
-        // Destination corners in rectified image (Y-down):
-        // [0] BottomLeft -> (0, outH-1)
-        // [1] BottomRight -> (outW-1, outH-1)
-        // [2] TopRight -> (outW-1, 0)
-        // [3] TopLeft -> (0, 0)
         var dstPts = new[]
         {
             (0.0, (double)(outH - 1)),
@@ -118,52 +107,43 @@ public static class PerspectiveCalibrator
         };
 
         var h = ComputeHomography(dstPts, srcPts);
+        var srcPixels = src.Pixels;
+        var dstPixels = new SKColor[outW * outH];
+        var bg = new SKColor(15, 23, 42, 255);
 
-        var srcPixels = new Rgb24[sh, sw];
-        src.ProcessPixelRows(acc =>
+        for (int dy = 0; dy < outH; dy++)
         {
-            for (int y = 0; y < sh; y++)
+            for (int dx = 0; dx < outW; dx++)
             {
-                var row = acc.GetRowSpan(y);
-                for (int x = 0; x < sw; x++)
-                    srcPixels[y, x] = row[x];
-            }
-        });
-
-        using var dst = new Image<Rgb24>(outW, outH);
-        dst.ProcessPixelRows(acc =>
-        {
-            for (int dy = 0; dy < outH; dy++)
-            {
-                var row = acc.GetRowSpan(dy);
-                for (int dx = 0; dx < outW; dx++)
+                var (sx, sy) = ApplyHomography(h, dx, dy);
+                if (sx >= 0 && sx < sw - 1 && sy >= 0 && sy < sh - 1)
                 {
-                    var (sx, sy) = ApplyHomography(h, dx, dy);
-                    if (sx >= 0 && sx < sw - 1 && sy >= 0 && sy < sh - 1)
-                    {
-                        int x0 = (int)sx, y0 = (int)sy;
-                        double fx = sx - x0, fy = sy - y0;
-                        var c00 = srcPixels[y0, x0];
-                        var c10 = srcPixels[y0, x0 + 1];
-                        var c01 = srcPixels[y0 + 1, x0];
-                        var c11 = srcPixels[y0 + 1, x0 + 1];
+                    int x0 = (int)sx, y0 = (int)sy;
+                    double fx = sx - x0, fy = sy - y0;
+                    int row0 = y0 * sw;
+                    int row1 = (y0 + 1) * sw;
+                    var c00 = srcPixels[row0 + x0];
+                    var c10 = srcPixels[row0 + x0 + 1];
+                    var c01 = srcPixels[row1 + x0];
+                    var c11 = srcPixels[row1 + x0 + 1];
 
-                        byte r = Bilerp(c00.R, c10.R, c01.R, c11.R, fx, fy);
-                        byte g = Bilerp(c00.G, c10.G, c01.G, c11.G, fx, fy);
-                        byte b = Bilerp(c00.B, c10.B, c01.B, c11.B, fx, fy);
-                        row[dx] = new Rgb24(r, g, b);
-                    }
-                    else
-                    {
-                        row[dx] = new Rgb24(15, 23, 42);
-                    }
+                    byte r = Bilerp(c00.Red, c10.Red, c01.Red, c11.Red, fx, fy);
+                    byte g = Bilerp(c00.Green, c10.Green, c01.Green, c11.Green, fx, fy);
+                    byte b = Bilerp(c00.Blue, c10.Blue, c01.Blue, c11.Blue, fx, fy);
+                    dstPixels[dy * outW + dx] = new SKColor(r, g, b, 255);
+                }
+                else
+                {
+                    dstPixels[dy * outW + dx] = bg;
                 }
             }
-        });
+        }
 
-        using var ms = new MemoryStream();
-        dst.SaveAsJpeg(ms);
-        return ms.ToArray();
+        using var dst = new SKBitmap(outW, outH, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        dst.Pixels = dstPixels;
+        using var outImg = SKImage.FromBitmap(dst);
+        using var data = outImg.Encode(SKEncodedImageFormat.Jpeg, 85);
+        return data.ToArray();
     }
 
     private static byte Bilerp(byte c00, byte c10, byte c01, byte c11, double fx, double fy)

@@ -3,8 +3,7 @@ using LaserIA.Cam.Raster;
 using LaserIA.Cam.Vector;
 using LaserIA.Core.GCode;
 using LaserIA.Core.Materials;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 using Xunit;
 
 namespace LaserIA.Tests;
@@ -13,14 +12,15 @@ public sealed class CamGeneratorsTests
 {
     private static byte[] CreateTestImagePng()
     {
-        using var img = new Image<Rgba32>(64, 64, Color.White);
+        using var img = new SKBitmap(64, 64, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        img.Erase(SKColors.White);
         for (int y = 16; y < 48; y++)
             for (int x = 16; x < 48; x++)
                 if (x < 24 || y > 40) // L-shape stroke for clean skeleton & contour testing
-                    img[x, y] = new Rgba32(20, 20, 20, 255);
-        using var ms = new MemoryStream();
-        img.SaveAsPng(ms);
-        return ms.ToArray();
+                    img.SetPixel(x, y, new SKColor(20, 20, 20, 255));
+        using var skImg = SKImage.FromBitmap(img);
+        using var data = skImg.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
     }
 
     [Theory]
@@ -299,12 +299,14 @@ public sealed class CamGeneratorsTests
     public void RasterGenerator_AutoTrimAndHeightOnly_ShouldMatchExactPhysicalDimensions()
     {
         // Wide 160x80 white canvas with a narrow centered 20x60 dark bar (simulating vertical kanji on a 16:9 image)
-        using var img = new Image<Rgba32>(160, 80, Color.White);
+        using var img = new SKBitmap(160, 80, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        img.Erase(SKColors.White);
         for (int y = 10; y < 70; y++)
             for (int x = 70; x < 90; x++)
-                img[x, y] = new Rgba32(15, 15, 15, 255);
-        using var ms = new MemoryStream();
-        img.SaveAsPng(ms);
+                img.SetPixel(x, y, new SKColor(15, 15, 15, 255));
+        using var skImg = SKImage.FromBitmap(img);
+        using var data = skImg.Encode(SKEncodedImageFormat.Png, 100);
+        using var ms = new MemoryStream(data.ToArray());
 
         // Request height = 100mm (10cm), width = 0 (proportional)
         var res = RasterGCodeGenerator.Generate(ms.ToArray(), new RasterJobRequest
@@ -331,17 +333,19 @@ public sealed class CamGeneratorsTests
     {
         // Pure-white 64x64 image with two separated dark bars and pale anti-aliased edge pixels (lum=249)
         // bordering the empty middle void — triggers sVal <= maxS/40 if burning/white runs are erroneously merged.
-        using var img = new Image<Rgba32>(64, 64, Color.White);
+        using var img = new SKBitmap(64, 64, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        img.Erase(SKColors.White);
         for (int x = 8; x < 56; x++)
         {
-            for (int y = 6; y <= 14; y++) img[x, y] = new Rgba32(20, 20, 20, 255);
-            img[x, 15] = new Rgba32(249, 249, 249, 255); // faint edge pixel next to white void
+            for (int y = 6; y <= 14; y++) img.SetPixel(x, y, new SKColor(20, 20, 20, 255));
+            img.SetPixel(x, 15, new SKColor(249, 249, 249, 255)); // faint edge pixel next to white void
 
-            img[x, 49] = new Rgba32(249, 249, 249, 255); // faint edge pixel next to white void
-            for (int y = 50; y <= 58; y++) img[x, y] = new Rgba32(20, 20, 20, 255);
+            img.SetPixel(x, 49, new SKColor(249, 249, 249, 255)); // faint edge pixel next to white void
+            for (int y = 50; y <= 58; y++) img.SetPixel(x, y, new SKColor(20, 20, 20, 255));
         }
-        using var ms = new MemoryStream();
-        img.SaveAsPng(ms);
+        using var skImg = SKImage.FromBitmap(img);
+        using var data = skImg.Encode(SKEncodedImageFormat.Png, 100);
+        using var ms = new MemoryStream(data.ToArray());
 
         var res = RasterGCodeGenerator.Generate(ms.ToArray(), new RasterJobRequest
         {

@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b1120" />
+  <title>LaserIA — Monitor ao Vivo</title>
+  <style>
+    :root {
+      --bg-0: #060b14;
+      --bg-1: #0f172a;
+      --bg-2: #162238;
+      --border: #25334d;
+      --text-0: #f8fafc;
+      --text-1: #cbd5e1;
+      --text-2: #8ca0bd;
+      --accent: #38bdf8;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top, #10203a 0%, var(--bg-0) 60%);
+      color: var(--text-0);
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      min-height: 100vh;
+      padding-bottom: 28px;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(15, 23, 42, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-2);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); }
+    .dot.run { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); animation: pulse 1.2s infinite; }
+    .dot.idle { background: var(--accent); }
+    .dot.paused { background: var(--amber); }
+    .dot.alarm, .dot.offline { background: var(--danger); }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+    main { max-width: 560px; margin: 0 auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+    .card {
+      background: rgba(22, 34, 56, 0.88);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .toast {
+      display: none;
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 14px;
+      border: 1px solid transparent;
+    }
+    .toast.show { display: block; }
+    .toast.success { background: rgba(16, 185, 129, 0.18); border-color: var(--emerald); color: #a7f3d0; }
+    .toast.error { background: rgba(239, 68, 68, 0.18); border-color: var(--danger); color: #fecaca; }
+
+    .hero-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .job-name { font-size: 14px; color: var(--text-1); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pct { font-size: 38px; font-weight: 800; letter-spacing: -1px; color: var(--accent); line-height: 1; }
+    .line-counter { font-size: 14px; color: var(--text-1); font-weight: 600; }
+    .progress-track {
+      height: 14px;
+      border-radius: 999px;
+      background: var(--bg-0);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #0ea5e9, #10b981);
+      transition: width 0.25s ease;
+    }
+
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .stat {
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 8px;
+      text-align: center;
+    }
+    .stat-label { font-size: 10.5px; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.4px; }
+    .stat-val { font-size: 17px; font-weight: 700; margin-top: 3px; color: var(--text-0); }
+    .stat-val.eta { color: #34d399; }
+
+    .card-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .active-line {
+      background: #040812;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 13px;
+      color: #7dd3fc;
+      word-break: break-all;
+    }
+    .recent-lines {
+      background: #040812;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 11.5px;
+      color: var(--text-2);
+      max-height: 128px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .recent-lines div:last-child { color: var(--text-0); }
+
+    .coords-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .coord-box {
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      text-align: center;
+    }
+    .badge-origin {
+      font-size: 11px;
+      color: #a7f3d0;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 999px;
+      padding: 3px 9px;
+    }
+    .badge-origin.off { color: var(--text-2); background: var(--bg-1); border-color: var(--border); }
+
+    .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    button {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 14px;
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--text-0);
+      background: var(--bg-2);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    button:active { transform: scale(0.98); }
+    .btn-primary { background: #0284c7; border-color: #38bdf8; }
+    .btn-emerald { background: #059669; border-color: #10b981; }
+    .btn-amber { background: #b45309; border-color: #f59e0b; }
+    .btn-danger { background: #b91c1c; border-color: #ef4444; }
+    .btn-sm { padding: 9px 12px; font-size: 12.5px; border-radius: 10px; }
+    .alert-hint { font-size: 11.5px; color: var(--text-2); text-align: center; }
+    a.back-link { color: var(--accent); text-decoration: none; font-size: 12px; text-align: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">⚡ LaserIA Monitor</div>
+    <span class="pill"><span class="dot offline" id="stateDot"></span><span id="stateLabel">Conectando...</span></span>
+  </header>
+
+  <main>
+    <div id="toastBanner" class="toast"></div>
+
+    <!-- Progress Hero -->
+    <section class="card">
+      <div class="hero-top">
+        <span class="job-name" id="jobName">Aguardando trabalho...</span>
+        <span class="line-counter mono" id="lineCounter">0 / 0</span>
+      </div>
+      <div class="hero-top">
+        <span class="pct mono" id="pctLabel">0.0%</span>
+        <span id="statusMsg" style="font-size:12px;color:#94a3b8;text-align:right">Pronto</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="progressBar"></div></div>
+      <div class="grid-3">
+        <div class="stat">
+          <div class="stat-label">Tempo Restante</div>
+          <div class="stat-val eta mono" id="etaLabel">--:--</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Decorrido</div>
+          <div class="stat-val mono" id="elapsedLabel">00:00</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Previsão Fim</div>
+          <div class="stat-val mono" id="finishClockLabel">--:--</div>
+        </div>
+      </div>
+      <div class="mono" id="costBadge" style="font-size:11.5px;color:#cbd5e1;text-align:center;display:none"></div>
+    </section>
+
+    <!-- Mini Preview 2D + Camera Overlay -->
+    <section class="card">
+      <div class="card-title">
+        <span>Mini-Mapa ao Vivo</span>
+        <button class="btn-sm" id="btnToggleCamPreview" style="padding:4px 9px;font-size:11px">📷 Câmera</button>
+      </div>
+      <div style="position:relative;border-radius:10px;overflow:hidden;border:1px solid #25334d;background:#070b14">
+        <canvas id="miniCanvas" width="480" height="260" style="width:100%;height:auto;display:block"></canvas>
+      </div>
+    </section>
+
+    <!-- Current G-code Line -->
+    <section class="card">
+      <div class="card-title">
+        <span>Linha em Gravação</span>
+        <span class="mono" id="currentLineBadge">#0</span>
+      </div>
+      <div class="active-line mono" id="activeLineText">—</div>
+      <div class="recent-lines mono" id="recentLinesBox">
+        <div>Nenhuma linha enviada ainda.</div>
+      </div>
+    </section>
+
+    <!-- Machine Coordinates -->
+    <section class="card">
+      <div class="card-title">
+        <span>Posição do Laser</span>
+        <span class="badge-origin" id="returnOriginBadge">Retorno 0,0: ATIVO</span>
+      </div>
+      <div class="coords-row mono">
+        <div class="coord-box"><div class="stat-label">X (mm)</div><div class="stat-val" id="posX">0.0</div></div>
+        <div class="coord-box"><div class="stat-label">Y (mm)</div><div class="stat-val" id="posY">0.0</div></div>
+        <div class="coord-box"><div class="stat-label">Z (mm)</div><div class="stat-val" id="posZ">0.0</div></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:#94a3b8" class="mono">
+        <span id="feedLabel">Vel: 0 mm/min</span>
+        <span id="powerLabel">Laser S: 0</span>
+        <span id="transportLabel">—</span>
+      </div>
+    </section>
+
+    <!-- Alerts & WakeLock -->
+    <section class="card">
+      <div class="card-title"><span>Alertas no Celular</span></div>
+      <div class="btn-row">
+        <button class="btn-primary btn-sm" id="btnEnableAlerts">🔔 Ativar Alertas</button>
+        <button class="btn-sm" id="btnWakeLock">☀️ Tela Ligada</button>
+      </div>
+      <div class="alert-hint" id="alertHint">Toque em "Ativar Alertas" para liberar som, vibração e notificação quando finalizar.</div>
+    </section>
+
+    <!-- Remote Controls -->
+    <section class="card">
+      <div class="card-title"><span>Controles Remotos</span><span id="pinStatusBadge" style="display:none;color:#fbbf24">🔒 PIN Ativo</span></div>
+      <div id="pinRow" style="display:none">
+        <input id="remotePinInput" type="password" inputmode="numeric" placeholder="Digite o PIN de controle..." style="width:100%;background:#060b14;border:1px solid #25334d;color:#f8fafc;border-radius:10px;padding:10px 12px;font-size:14px" />
+      </div>
+      <div class="btn-row">
+        <button class="btn-amber" id="btnPauseResume">⏸ Pausar</button>
+        <button class="btn-danger" id="btnStop">🛑 Parar Tudo</button>
+      </div>
+    </section>
+
+    <a class="back-link" href="/">← Abrir Estúdio Completo LaserIA</a>
+  </main>
+
+  <script>
+    const els = {
+      stateDot: document.getElementById('stateDot'),
+      stateLabel: document.getElementById('stateLabel'),
+      toast: document.getElementById('toastBanner'),
+      jobName: document.getElementById('jobName'),
+      lineCounter: document.getElementById('lineCounter'),
+      pctLabel: document.getElementById('pctLabel'),
+      statusMsg: document.getElementById('statusMsg'),
+      progressBar: document.getElementById('progressBar'),
+      etaLabel: document.getElementById('etaLabel'),
+      elapsedLabel: document.getElementById('elapsedLabel'),
+      finishClockLabel: document.getElementById('finishClockLabel'),
+      currentLineBadge: document.getElementById('currentLineBadge'),
+      activeLineText: document.getElementById('activeLineText'),
+      recentLinesBox: document.getElementById('recentLinesBox'),
+      posX: document.getElementById('posX'),
+      posY: document.getElementById('posY'),
+      posZ: document.getElementById('posZ'),
+      feedLabel: document.getElementById('feedLabel'),
+      powerLabel: document.getElementById('powerLabel'),
+      transportLabel: document.getElementById('transportLabel'),
+      returnOriginBadge: document.getElementById('returnOriginBadge'),
+      costBadge: document.getElementById('costBadge'),
+      btnEnableAlerts: document.getElementById('btnEnableAlerts'),
+      btnWakeLock: document.getElementById('btnWakeLock'),
+      alertHint: document.getElementById('alertHint'),
+      btnPauseResume: document.getElementById('btnPauseResume'),
+      btnStop: document.getElementById('btnStop'),
+      miniCanvas: document.getElementById('miniCanvas'),
+      btnToggleCamPreview: document.getElementById('btnToggleCamPreview'),
+      pinRow: document.getElementById('pinRow'),
+      pinStatusBadge: document.getElementById('pinStatusBadge'),
+      remotePinInput: document.getElementById('remotePinInput')
+    };
+
+    let alertsEnabled = false;
+    let audioCtx = null;
+    let wakeLock = null;
+    let isPaused = false;
+    let isRunning = false;
+    let lastNotifiedKey = '';
+    let recentLines = [];
+    let previewData = null;
+    let showCamOnMap = false;
+    let camPreviewImg = null;
+    let lastLaser = { x: 0, y: 0 };
+    let miniTrail = [];
+    let pinRequired = false;
+
+    function parseDurationSec(ts) {
+      if (!ts) return 0;
+      if (typeof ts === 'number') return ts;
+      const m = String(ts).match(/(?:(\d+)\.)?(\d+):(\d+):(\d+)/);
+      if (!m) return 0;
+      return (Number(m[1] || 0) * 86400) + (Number(m[2]) * 3600) + (Number(m[3]) * 60) + Number(m[4]);
+    }
+
+    function fmtDuration(sec) {
+      sec = Math.max(0, Math.round(sec));
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      const p = (n) => String(n).padStart(2, '0');
+      return h > 0 ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
+    }
+
+    function fmtFinishClock(etaSec) {
+      if (!isRunning || etaSec <= 0) return '--:--';
+      const d = new Date(Date.now() + etaSec * 1000);
+      return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function showToast(msg, kind = 'success') {
+      els.toast.textContent = msg;
+      els.toast.className = `toast show ${kind}`;
+      setTimeout(() => { els.toast.classList.remove('show'); }, 12000);
+    }
+
+    function playChime(isError = false) {
+      if (!alertsEnabled) return;
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const notes = isError ? [440, 330, 260] : [587.33, 880, 1174.66];
+        notes.forEach((freq, i) => {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = isError ? 'sawtooth' : 'sine';
+          osc.frequency.value = freq;
+          gain.gain.setValueAtTime(0.001, audioCtx.currentTime + i * 0.16);
+          gain.gain.exponentialRampToValueAtTime(0.22, audioCtx.currentTime + i * 0.16 + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + i * 0.16 + 0.35);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start(audioCtx.currentTime + i * 0.16);
+          osc.stop(audioCtx.currentTime + i * 0.16 + 0.38);
+        });
+      } catch { }
+    }
+
+    function fireAlert(title, body, isError = false, dedupeKey = '') {
+      if (dedupeKey && dedupeKey === lastNotifiedKey) return;
+      if (dedupeKey) lastNotifiedKey = dedupeKey;
+
+      showToast(`${title} — ${body}`, isError ? 'error' : 'success');
+      if (alertsEnabled) {
+        playChime(isError);
+        try { if (navigator.vibrate) navigator.vibrate(isError ? [300, 120, 300, 120, 300] : [200, 100, 250]); } catch { }
+        try {
+          if ('Notification' in window && Notification.permission === 'granted') {
+            new Notification(title, { body });
+          }
+        } catch { }
+      }
+    }
+
+    function updateTelemetry(t, transport) {
+      if (!t) return;
+      const connected = !!t.isConnected;
+      const lx = Number(t.workX || 0);
+      const ly = Number(t.workY || 0);
+      lastLaser = { x: lx, y: ly };
+      if (isRunning && (miniTrail.length === 0 || Math.hypot(lx - miniTrail[miniTrail.length - 1].x, ly - miniTrail[miniTrail.length - 1].y) > 0.4)) {
+        miniTrail.push({ x: lx, y: ly });
+        if (miniTrail.length > 600) miniTrail.shift();
+      }
+      drawMiniMap();
+      els.posX.textContent = lx.toFixed(1);
+      els.posY.textContent = ly.toFixed(1);
+      els.posZ.textContent = Number(t.workZ || 0).toFixed(1);
+      els.feedLabel.textContent = `Vel: ${Math.round(t.feedRate || 0)} mm/min`;
+      els.powerLabel.textContent = `Laser S: ${Math.round(t.spindlePower || 0)}`;
+      if (transport) els.transportLabel.textContent = transport;
+
+      const raw = t.rawState || (connected ? 'Idle' : 'Desconectado');
+      let dotClass = 'offline';
+      let label = 'Desconectado';
+      if (connected) {
+        if (raw.startsWith('Alarm')) { dotClass = 'alarm'; label = 'Alarme'; }
+        else if (isPaused || raw === 'Hold') { dotClass = 'paused'; label = 'Pausado'; }
+        else if (isRunning || raw === 'Run') { dotClass = 'run'; label = 'Gravando'; }
+        else { dotClass = 'idle'; label = 'Pronto'; }
+      }
+      els.stateDot.className = `dot ${dotClass}`;
+      els.stateLabel.textContent = label;
+    }
+
+    function updateProgress(p) {
+      if (!p) return;
+      isRunning = !!p.isRunning;
+      isPaused = !!p.isPaused;
+      const pct = Math.max(0, Math.min(100, Number(p.percent || 0)));
+      const done = Number(p.completedLines || 0);
+      const total = Number(p.totalLines || 0);
+      const etaSec = parseDurationSec(p.estimatedRemaining);
+      const elapsedSec = parseDurationSec(p.elapsed);
+
+      els.pctLabel.textContent = `${pct.toFixed(1)}%`;
+      els.progressBar.style.width = `${pct}%`;
+      els.lineCounter.textContent = `${done} / ${total}`;
+      if (p.jobName) els.jobName.textContent = p.jobName;
+      els.etaLabel.textContent = isRunning && etaSec > 0 ? fmtDuration(etaSec) : (p.status === 'Completed' ? '00:00' : '--:--');
+      els.elapsedLabel.textContent = fmtDuration(elapsedSec);
+      els.finishClockLabel.textContent = fmtFinishClock(etaSec);
+      els.statusMsg.textContent = p.statusMessage || (isPaused ? 'Pausado' : isRunning ? 'Em andamento' : (p.status === 'Completed' ? 'Concluído!' : 'Pronto'));
+
+      const lineNum = Number(p.currentLineNumber || done || 0);
+      els.currentLineBadge.textContent = `#${lineNum}`;
+      if (p.currentLineText) {
+        els.activeLineText.textContent = p.currentLineText;
+        const entry = `#${lineNum}: ${p.currentLineText}`;
+        if (recentLines[recentLines.length - 1] !== entry) {
+          recentLines.push(entry);
+          if (recentLines.length > 8) recentLines.shift();
+          renderRecentLines();
+        }
+      }
+
+      els.btnPauseResume.textContent = isPaused ? '▶ Retomar' : '⏸ Pausar';
+      els.btnPauseResume.className = isPaused ? 'btn-emerald' : 'btn-amber';
+    }
+
+    function renderRecentLines() {
+      if (!recentLines.length) return;
+      els.recentLinesBox.innerHTML = recentLines.map((l) => {
+        const div = document.createElement('div');
+        div.textContent = l;
+        return div.outerHTML;
+      }).join('');
+      els.recentLinesBox.scrollTop = els.recentLinesBox.scrollHeight;
+    }
+
+    async function pollStatus() {
+      try {
+        const r = await fetch('/api/monitor/status');
+        if (!r.ok) return;
+        const d = await r.json();
+        updateTelemetry({ ...d.telemetry, isConnected: d.connected }, d.transport);
+        if (Array.isArray(d.recentLines) && d.recentLines.length > 0) {
+          recentLines = d.recentLines.slice(-8);
+          renderRecentLines();
+        }
+        if (d.progress) updateProgress(d.progress);
+        if (d.jobName && !isRunning && !d.progress?.jobName) els.jobName.textContent = d.jobName;
+        els.returnOriginBadge.textContent = d.returnToOriginOnComplete
+          ? `Retorno ${d.returnOriginXMm || 0},${d.returnOriginYMm || 0}: ATIVO`
+          : 'Retorno 0,0: OFF';
+        els.returnOriginBadge.className = d.returnToOriginOnComplete ? 'badge-origin' : 'badge-origin off';
+        pinRequired = !!d.pinRequired;
+        els.pinRow.style.display = pinRequired ? 'block' : 'none';
+        els.pinStatusBadge.style.display = pinRequired ? 'inline' : 'none';
+        if (d.costEstimate && d.costEstimate.areaCm2 > 0) {
+          const c = d.costEstimate;
+          els.costBadge.style.display = 'block';
+          els.costBadge.textContent = `Área: ${Number(c.areaCm2).toFixed(1).replace('.', ',')} cm² • Custo est.: ${c.currencySymbol} ${Number(c.totalCost).toFixed(2).replace('.', ',')} (Energia: ${c.currencySymbol} ${Number(c.energyCost).toFixed(2).replace('.', ',')})`;
+        } else {
+          els.costBadge.style.display = 'none';
+        }
+        if (d.maintenance && d.maintenance.hasDueAlerts) {
+          const due = (d.maintenance.tasks || []).filter(t => t.isDue).map(t => t.title).join(', ');
+          if (due) els.alertHint.textContent = `⚠ Manutenção pendente: ${due} (${Number(d.maintenance.totalWeightedHours).toFixed(1)}h ponderadas)`;
+        }
+        if (d.sentinelAlert && d.sentinelAlert.kind) {
+          fireAlert(`🚨 SENTINELA (${d.sentinelAlert.kind})`, `${d.sentinelAlert.summary} — Ação: ${d.sentinelAlert.actionTaken}`, true, `sent-${d.sentinelAlert.timestampUtc}`);
+        }
+        if (d.manualFocusPrompt && d.manualFocusPrompt.instruction) {
+          els.statusMsg.textContent = d.manualFocusPrompt.instruction;
+          els.btnPauseResume.textContent = '✓ Confirmar Foco';
+          els.btnPauseResume.dataset.manualFocus = '1';
+        }
+      } catch { }
+    }
+
+    function connectWs() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws.onmessage = (e) => {
+        try {
+          const msg = JSON.parse(e.data);
+          if (msg.type === 'telemetry') updateTelemetry(msg.payload, msg.payload.transport);
+          else if (msg.type === 'progress') updateProgress(msg.payload);
+          else if (msg.type === 'job_finished') {
+            const ev = msg.payload || {};
+            const key = `${ev.status}-${ev.completedLines}-${ev.elapsed}`;
+            if (ev.status === 'Completed') {
+              fireAlert('✅ Gravação concluída!', ev.returnedToOrigin ? 'Laser retornou para 0,0.' : 'Trabalho finalizado com sucesso.', false, key);
+            } else if (ev.status === 'Error') {
+              fireAlert('❌ Erro no trabalho', ev.errorMessage || 'Execução interrompida.', true, key);
+            }
+          } else if (msg.type === 'workspace_updated') {
+            miniTrail = [];
+            loadMiniPreview();
+          } else if (msg.type === 'camera_frame' && showCamOnMap) {
+            refreshCamPreview();
+          } else if (msg.type === 'alarm') {
+            fireAlert('⚠️ ALARME na máquina', msg.payload?.message || 'Verifique o laser imediatamente.', true, `alarm-${Date.now()}`);
+          } else if (msg.type === 'sentinel_alert') {
+            const p = msg.payload || {};
+            fireAlert(`🚨 SENTINELA (${p.kind || 'Alerta'})`, `${p.summary || 'Anomalia detectada!'} — Ação: ${p.actionTaken || 'EmergencyStop'}`, true, `sent-${Date.now()}`);
+          } else if (msg.type === 'manual_focus_required') {
+            const p = msg.payload || {};
+            fireAlert('🎯 Foco Manual (23 mm)', p.instruction || 'Ajuste o foco manual e confirme.', false, `mf-${Date.now()}`);
+            els.btnPauseResume.textContent = '✓ Confirmar Foco';
+            els.btnPauseResume.dataset.manualFocus = '1';
+          }
+        } catch { }
+      };
+      ws.onclose = () => setTimeout(connectWs, 2500);
+    }
+
+    els.btnEnableAlerts.onclick = async () => {
+      alertsEnabled = true;
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+      } catch { }
+      let permMsg = 'Som e vibração ativados!';
+      if ('Notification' in window) {
+        try {
+          const p = await Notification.requestPermission();
+          permMsg = p === 'granted' ? 'Som, vibração e notificações ativados!' : 'Som e vibração ativados (notificação do navegador bloqueada no HTTP local).';
+        } catch { }
+      }
+      playChime(false);
+      try { if (navigator.vibrate) navigator.vibrate(100); } catch { }
+      els.btnEnableAlerts.textContent = '✓ Alertas Ativos';
+      els.btnEnableAlerts.className = 'btn-emerald btn-sm';
+      els.alertHint.textContent = permMsg;
+    };
+
+    els.btnWakeLock.onclick = async () => {
+      if (wakeLock) {
+        try { await wakeLock.release(); } catch { }
+        wakeLock = null;
+        els.btnWakeLock.textContent = '☀️ Tela Ligada';
+        els.btnWakeLock.className = 'btn-sm';
+        return;
+      }
+      if ('wakeLock' in navigator) {
+        try {
+          wakeLock = await navigator.wakeLock.request('screen');
+          els.btnWakeLock.textContent = '✓ Tela Mantida';
+          els.btnWakeLock.className = 'btn-emerald btn-sm';
+          wakeLock.addEventListener('release', () => {
+            wakeLock = null;
+            els.btnWakeLock.textContent = '☀️ Tela Ligada';
+            els.btnWakeLock.className = 'btn-sm';
+          });
+        } catch {
+          els.alertHint.textContent = 'WakeLock indisponível neste navegador (HTTP local).';
+        }
+      } else {
+        els.alertHint.textContent = 'Seu navegador não suporta manter tela ligada automaticamente.';
+      }
+    };
+
+    async function loadMiniPreview() {
+      try {
+        const r = await fetch('/api/monitor/preview');
+        if (r.ok) {
+          previewData = await r.json();
+          drawMiniMap();
+        }
+      } catch { }
+    }
+
+    function refreshCamPreview() {
+      if (!showCamOnMap) return;
+      const img = new Image();
+      img.onload = () => { camPreviewImg = img; drawMiniMap(); };
+      img.src = `/api/camera/frame.jpg?t=${Date.now()}`;
+    }
+
+    function drawMiniMap() {
+      const canvas = els.miniCanvas;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.fillStyle = '#070b14';
+      ctx.fillRect(0, 0, w, h);
+
+      const bedW = previewData?.bedWidthMm || 400;
+      const bedH = previewData?.bedHeightMm || 400;
+      const pad = 12;
+      const scale = Math.min((w - pad * 2) / bedW, (h - pad * 2) / bedH);
+      const ox = (w - bedW * scale) * 0.5;
+      const oy = h - (h - bedH * scale) * 0.5;
+      const toS = (wx, wy) => [ox + wx * scale, oy - wy * scale];
+
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(ox, oy - bedH * scale, bedW * scale, bedH * scale);
+      if (showCamOnMap && camPreviewImg) {
+        ctx.save();
+        ctx.globalAlpha = 0.55;
+        ctx.drawImage(camPreviewImg, ox, oy - bedH * scale, bedW * scale, bedH * scale);
+        ctx.restore();
+      }
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ox, oy - bedH * scale, bedW * scale, bedH * scale);
+
+      const segs = previewData?.segments || [];
+      for (const s of segs) {
+        const [x1, y1] = toS(s.x1, s.y1);
+        const [x2, y2] = toS(s.x2, s.y2);
+        ctx.strokeStyle = s.k === 2 ? '#f97316' : 'rgba(56, 189, 248, 0.72)';
+        ctx.lineWidth = s.k === 2 ? 1.5 : 1;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+
+      if (miniTrail.length > 1) {
+        ctx.strokeStyle = '#10b981';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        const [t0x, t0y] = toS(miniTrail[0].x, miniTrail[0].y);
+        ctx.moveTo(t0x, t0y);
+        for (let i = 1; i < miniTrail.length; i++) {
+          const [tx, ty] = toS(miniTrail[i].x, miniTrail[i].y);
+          ctx.lineTo(tx, ty);
+        }
+        ctx.stroke();
+      }
+
+      const [lx, ly] = toS(lastLaser.x, lastLaser.y);
+      ctx.strokeStyle = '#ef4444';
+      ctx.fillStyle = '#ef4444';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(lx - 9, ly); ctx.lineTo(lx + 9, ly);
+      ctx.moveTo(lx, ly - 9); ctx.lineTo(lx, ly + 9);
+      ctx.stroke();
+    }
+
+    async function sendRemoteAction(action) {
+      const headers = {};
+      if (pinRequired) {
+        headers['X-LaserIA-Pin'] = (els.remotePinInput.value || '').trim();
+      }
+      const r = await fetch(`/api/monitor/action/${action}`, { method: 'POST', headers });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        showToast(d.error || 'Ação recusada (verifique o PIN).', 'error');
+      }
+    }
+
+    els.btnToggleCamPreview.onclick = () => {
+      showCamOnMap = !showCamOnMap;
+      els.btnToggleCamPreview.textContent = showCamOnMap ? '✓ Câmera ON' : '📷 Câmera';
+      els.btnToggleCamPreview.className = showCamOnMap ? 'btn-emerald btn-sm' : 'btn-sm';
+      if (showCamOnMap) refreshCamPreview();
+      else drawMiniMap();
+    };
+
+    els.btnPauseResume.onclick = async () => {
+      if (els.btnPauseResume.dataset.manualFocus === '1') {
+        await fetch('/api/machine/manual-focus/confirm', { method: 'POST' });
+        els.btnPauseResume.dataset.manualFocus = '0';
+        els.btnPauseResume.textContent = '⏸ Pausar';
+        showToast('Foco manual confirmado! Retomando...', 'ok');
+        return;
+      }
+      sendRemoteAction(isPaused ? 'resume' : 'pause');
+    };
+    els.btnStop.onclick = () => {
+      if (confirm('Deseja PARAR o laser imediatamente (Parada de Emergência)?')) {
+        sendRemoteAction('stop');
+      }
+    };
+
+    pollStatus();
+    loadMiniPreview();
+    connectWs();
+    setInterval(pollStatus, 2500);
+    setInterval(() => { if (showCamOnMap) refreshCamPreview(); }, 2500);
+  </script>
+</body>
+</html>

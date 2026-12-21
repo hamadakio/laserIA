@@ -37,9 +37,24 @@ public sealed class WebSocketHub
             transport = machine.ActiveTransportName
         });
         machine.JobProgressUpdated += p => _ = BroadcastAsync("progress", p);
+        machine.JobFinished += ev => _ = BroadcastAsync("job_finished", ev);
+        machine.AlarmRaised += msg => _ = BroadcastAsync("alarm", new { message = msg, timestamp = DateTime.UtcNow });
+        machine.ManualFocusRequired += prompt => _ = BroadcastAsync("manual_focus_required", prompt);
         machine.ConsoleLineLogged += line => _ = BroadcastAsync("console", new { line });
         workspace.WorkspaceChanged += () => _ = BroadcastAsync("workspace_updated", new { timestamp = DateTime.UtcNow });
         camera.FrameUpdated += () => _ = BroadcastAsync("camera_frame", new { timestamp = DateTime.UtcNow });
+    }
+
+    public void AttachSentinel(VisualSafetySentinel sentinel)
+    {
+        sentinel.AnomalyTriggered += ev => _ = BroadcastAsync("sentinel_alert", new
+        {
+            ev.Kind,
+            ev.ActionTaken,
+            ev.Summary,
+            ev.TimestampUtc,
+            ev.Report
+        });
     }
 
     public async Task HandleConnectionAsync(WebSocket ws, CancellationToken ct)

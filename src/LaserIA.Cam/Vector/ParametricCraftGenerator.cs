@@ -22,6 +22,8 @@ public sealed class ParametricCraftRequest
     public double CornerRadiusMm { get; set; } = 5.0;
     public string Text { get; set; } = "LASERIA";
     public string? SubText { get; set; }
+    public string FontFamily { get; set; } = TrueTypeFontEngine.HersheyLabel;
+    public bool FontFill { get; set; } = false;
     public bool IncludeKeyringHole { get; set; } = true;
     public double HoleDiameterMm { get; set; } = 4.0;
     public double HoleMarginMm { get; set; } = 3.5;
@@ -83,17 +85,17 @@ public static class ParametricCraftGenerator
                 if (!string.IsNullOrWhiteSpace(req.Text))
                 {
                     double textScaleH = Math.Clamp(h * 0.22, 4.0, 20.0);
-                    var (tw, _) = HersheyFontEngine.MeasureText(req.Text, textScaleH);
+                    var (tw, _) = TrueTypeFontEngine.MeasureText(req.Text, textScaleH, req.FontFamily);
                     double maxTextW = w * 0.72;
                     if (tw > maxTextW && tw > 0) textScaleH *= maxTextW / tw;
 
                     double textY = string.IsNullOrWhiteSpace(req.SubText) ? cy : cy + textScaleH * 0.55;
-                    HersheyFontEngine.AppendTextGCode(sbEngrave, req.Text, cx, textY, textScaleH, req.EngraveSpeedMmMin, engraveS, "M4");
+                    TrueTypeFontEngine.AppendTextGCode(sbEngrave, req.Text, cx, textY, textScaleH, req.EngraveSpeedMmMin, engraveS, "M4", req.FontFamily, req.FontFill);
 
                     if (!string.IsNullOrWhiteSpace(req.SubText))
                     {
                         double subH = Math.Max(3.5, textScaleH * 0.65);
-                        HersheyFontEngine.AppendTextGCode(sbEngrave, req.SubText!, cx, cy - subH * 0.85, subH, req.EngraveSpeedMmMin, engraveS, "M4");
+                        TrueTypeFontEngine.AppendTextGCode(sbEngrave, req.SubText!, cx, cy - subH * 0.85, subH, req.EngraveSpeedMmMin, engraveS, "M4", req.FontFamily, req.FontFill);
                     }
                 }
 

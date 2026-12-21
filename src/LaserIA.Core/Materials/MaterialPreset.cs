@@ -8,6 +8,13 @@ public enum RasterToolMode
     Centerline = 3
 }
 
+public enum ReliefMode
+{
+    None = 0,
+    DeepUniform = 1,
+    DepthMap3D = 2
+}
+
 public enum FeedbackOutcome
 {
     Perfect = 0,
@@ -39,6 +46,14 @@ public sealed class MaterialPreset
     public bool CutAirAssist { get; set; } = true;
     public double CutZStepMm { get; set; } = 0.0;
 
+    public int ReliefSpeedMmMin { get; set; } = 1400;
+    public int ReliefPowerPct { get; set; } = 85;
+    public int ReliefPasses { get; set; } = 3;
+    public double ReliefZStepMm { get; set; } = 0.0;
+    public bool ReliefCrossHatch { get; set; } = true;
+    public bool ReliefCleanupPass { get; set; } = true;
+    public ReliefMode DefaultReliefMode { get; set; } = ReliefMode.DeepUniform;
+
     public string Notes { get; set; } = string.Empty;
     public int SuccessfulRuns { get; set; } = 0;
     public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
@@ -63,6 +78,12 @@ public sealed class MaterialPreset
         CutPasses = Math.Clamp(CutPasses, 1, 30);
         CutLaserMode = string.Equals(CutLaserMode?.Trim(), "M4", StringComparison.OrdinalIgnoreCase) ? "M4" : "M3";
         CutZStepMm = Math.Clamp(CutZStepMm, 0.0, 20.0);
+
+        ReliefSpeedMmMin = Math.Clamp(ReliefSpeedMmMin, 50, 15000);
+        ReliefPowerPct = Math.Clamp(ReliefPowerPct, 1, 100);
+        ReliefPasses = Math.Clamp(ReliefPasses, 1, 20);
+        ReliefZStepMm = Math.Clamp(ReliefZStepMm, 0.0, 10.0);
+        if (!Enum.IsDefined(typeof(ReliefMode), DefaultReliefMode)) DefaultReliefMode = ReliefMode.DeepUniform;
     }
 }
 

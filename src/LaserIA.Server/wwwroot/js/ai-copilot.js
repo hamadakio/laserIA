@@ -124,9 +124,11 @@ export class AiCopilot {
 
     this.dualEnabled = !!stats.dualModeEnabled;
     if (this.modelBadgeEl) {
+      const provPrefix = stats.provider === 'Ollama' ? 'Ollama • '
+        : stats.provider === 'OpenAiCompatible' ? 'Local • ' : '';
       this.modelBadgeEl.textContent = this.dualEnabled
-        ? `${shortModel(stats.plannerModelId)} → ${shortModel(stats.executorModelId)}`
-        : (stats.modelId || '—');
+        ? `${provPrefix}${shortModel(stats.plannerModelId)} → ${shortModel(stats.executorModelId)}`
+        : `${provPrefix}${stats.modelId || '—'}`;
     }
 
     if (this.usageTierEl) {

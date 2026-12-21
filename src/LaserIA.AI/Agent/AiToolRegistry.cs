@@ -69,7 +69,11 @@ public static class AiToolRegistry
             ["offset_y_cm"] = Prop("number", "Posição Y inicial na mesa em cm."),
             ["passes"] = Prop("integer", "Número de passadas (1 = normal; 2 a 4 = baixo relevo / gravação profunda)."),
             ["cross_hatch"] = Prop("boolean", "Alternar varredura horizontal e vertical entre passadas para baixo relevo uniforme."),
+            ["relief_mode"] = Prop("string", "None (normal), DeepUniform (baixo relevo uniforme fundo) ou DepthMap3D (baixo relevo 3D progressivo por tonalidade)."),
+            ["relief_depth"] = Prop("string", "Opcional: 'Leve', 'Medio' ou 'Profundo' para preencher automaticamente passadas/velocidade/potência proporcionais ao laser."),
+            ["cleanup_pass"] = Prop("boolean", "Se true, executa 1 passada final rápida em menor potência para remover fuligem (ótimo em MDF/madeira)."),
             ["z_step_mm"] = Prop("number", "Descida em Z por passada em mm (opcional, 0 = foco fixo)."),
+            ["overscan_mm"] = Prop("number", "Margem de aceleração/desaceleração (overscan) em mm antes e depois da queima (ex: 2.0 a 3.0 em gravação rápida)."),
             ["air_assist"] = Prop("boolean", "Ativar Air Assist (M8/M9) durante a gravação."),
             ["preserve_cut_around"] = Prop("boolean", "Manter corte em volta ativo se houver.")
         }, new[] { "speed_mm_min", "max_power_pct" })),
@@ -81,6 +85,9 @@ public static class AiToolRegistry
             ["max_power_pct"] = Prop("integer", "Potência máxima %."),
             ["passes"] = Prop("integer", "Número de passadas."),
             ["z_step_mm"] = Prop("number", "Descida em Z por passada."),
+            ["kerf_mm"] = Prop("number", "Compensação de largura do feixe (kerf) em mm (0..2.0)."),
+            ["tab_count"] = Prop("integer", "Quantidade de pontes de retenção (tabs) por contorno fechado."),
+            ["tab_width_mm"] = Prop("number", "Largura de cada tab em mm (padrão 2.0)."),
             ["air_assist"] = Prop("boolean", "Ligar/desligar Air Assist."),
             ["enabled"] = Prop("boolean", "Habilitar ou desabilitar camada.")
         }, new[] { "layer_code" })),
@@ -96,6 +103,9 @@ public static class AiToolRegistry
             ["passes"] = Prop("integer", "Número de passadas."),
             ["laser_mode"] = Prop("string", "M3 ou M4."),
             ["z_step_mm"] = Prop("number", "Descida Z por passada."),
+            ["kerf_mm"] = Prop("number", "Compensação de largura do feixe (kerf) em mm (expande corte externo e encolhe interno)."),
+            ["tab_count"] = Prop("integer", "Pontes de retenção (tabs) por peça fechada para não cair durante o corte (0 = desligado)."),
+            ["tab_width_mm"] = Prop("number", "Largura de cada tab em mm (padrão 2.0)."),
             ["air_assist"] = Prop("boolean", "Air assist M8/M9."),
             ["separate_parts"] = Prop("boolean", "Se true (padrão), detecta espaços em branco e corta cada peça/caractere separadamente; se false, une tudo em uma única peça."),
             ["part_merge_gap_mm"] = Prop("number", "Distância máxima em mm para agrupar traços próximos da mesma peça (ex: 2.0 para agrupar radicais de um kanji mantendo caracteres separados; 0 = automático)."),
@@ -153,6 +163,8 @@ public static class AiToolRegistry
             ["sides"] = Prop("integer", "Lados ou pontas."),
             ["text"] = Prop("string", "Texto vetorial (Text)."),
             ["text_height_mm"] = Prop("number", "Altura do texto em mm."),
+            ["font_family"] = Prop("string", "Nome da fonte (ex: 'Hershey (Traço Único)', 'Arial', 'Segoe UI')."),
+            ["font_fill"] = Prop("boolean", "Se true e for fonte TrueType, preenche as letras com scanline."),
             ["grid_cols"] = Prop("integer", "Colunas (padrão 1)."),
             ["grid_rows"] = Prop("integer", "Linhas (padrão 1)."),
             ["speed_mm_min"] = Prop("integer", "Velocidade mm/min."),
@@ -169,6 +181,8 @@ public static class AiToolRegistry
             ["height_cm"] = Prop("number", "Altura em cm."),
             ["text"] = Prop("string", "Texto principal gravado."),
             ["sub_text"] = Prop("string", "Subtexto opcional abaixo."),
+            ["font_family"] = Prop("string", "Nome da fonte (ex: 'Hershey (Traço Único)', 'Arial', 'Georgia')."),
+            ["font_fill"] = Prop("boolean", "Se true e for fonte TrueType, preenche o texto com scanline."),
             ["include_hole"] = Prop("boolean", "Incluir furo para argola (padrão true)."),
             ["hole_diameter_mm"] = Prop("number", "Diâmetro do furo em mm (padrão 4.0)."),
             ["include_inner_border"] = Prop("boolean", "Incluir moldura interna gravada."),
@@ -180,20 +194,83 @@ public static class AiToolRegistry
             ["grid_cols"] = Prop("integer", "Quantidade de colunas na grade."),
             ["grid_rows"] = Prop("integer", "Quantidade de linhas na grade.")
         }, new[] { "shape", "text" })),
-        Tool("create_keychain_jig", "Gera gabarito multi-peças (Keychain Jig) para posicionar e gravar lotes de chaveiros.", Obj(new()
+        Tool("create_keychain_jig", "Etapa 1 do Gabarito Multi-Peças (Keychain Jig): gera o gabarito de cavidades para encaixar vários chaveiros com folga (clearance_mm), numeração de slots e moldura de alinhamento, salvando como gabarito ativo.", Obj(new()
         {
-            ["shape"] = Prop("string", "Circle, Square ou Rectangle."),
-            ["diameter_mm"] = Prop("number", "Diâmetro (Circle)."),
+            ["name"] = Prop("string", "Nome do gabarito para salvar (ex: 'Chaveiro Redondo 45mm 3x2')."),
+            ["shape"] = Prop("string", "Circle, Square, Rectangle, RoundedRectangle ou Hexagon."),
+            ["diameter_mm"] = Prop("number", "Diâmetro (Circle/Hexagon)."),
             ["width_mm"] = Prop("number", "Largura."),
             ["height_mm"] = Prop("number", "Altura."),
+            ["corner_radius_mm"] = Prop("number", "Raio de canto (RoundedRectangle)."),
+            ["clearance_mm"] = Prop("number", "Folga de encaixe da cavidade em mm (padrão 0.3)."),
             ["cols"] = Prop("integer", "Colunas."),
             ["rows"] = Prop("integer", "Linhas."),
             ["spacing_mm"] = Prop("number", "Espaçamento entre peças em mm."),
-            ["hole_diameter_mm"] = Prop("number", "Diâmetro do furo guia.")
+            ["origin_x_mm"] = Prop("number", "Origem X do gabarito na mesa em mm (padrão 10)."),
+            ["origin_y_mm"] = Prop("number", "Origem Y do gabarito na mesa em mm (padrão 10)."),
+            ["hole_diameter_mm"] = Prop("number", "Diâmetro do furo guia da argola."),
+            ["cut_pockets"] = Prop("boolean", "true = cortar cavidades vazadas (padrão); false = apenas marcar contorno leve."),
+            ["cut_speed"] = Prop("integer", "Velocidade de corte do gabarito mm/min."),
+            ["cut_power_pct"] = Prop("integer", "Potência de corte %."),
+            ["cut_passes"] = Prop("integer", "Passadas de corte do gabarito."),
+            ["show_slot_numbers"] = Prop("boolean", "Gravar números dos slots 1, 2, 3..."),
+            ["include_frame"] = Prop("boolean", "Incluir moldura externa de alinhamento."),
+            ["save_preset"] = Prop("boolean", "Salvar gabarito na biblioteca local (padrão true).")
         }, new[] { "cols", "rows" })),
-        Tool("create_material_test_grid", "Gera matriz de teste Velocidade x Potência (ou teste de corte/shake) para calibrar um material.", Obj(new()
+        Tool("list_keychain_jigs", "Lista todos os gabaritos de chaveiros salvos e qual está ativo no momento com quantidade de slots.", Obj(new(), Array.Empty<string>())),
+        Tool("engrave_keychain_jig_batch", "Etapa 2 do Gabarito Multi-Peças: grava a imagem ativa, uma lista de nomes individuais ou imagem+nomes exatamente dentro de cada slot do gabarito ativo/salvo, respeitando o furo da argola.", Obj(new()
         {
-            ["test_kind"] = Prop("string", "Grid (padrão), CuttingTest ou ShakeTest."),
+            ["jig_name_or_id"] = Prop("string", "Nome ou ID do gabarito salvo (opcional; usa o gabarito ativo se omitido)."),
+            ["source_mode"] = Prop("string", "ActiveImage (repete imagem ativa), TextList (lista de nomes por slot) ou ImageAndText (imagem em cima + nome embaixo)."),
+            ["texts"] = new Dictionary<string, object>
+            {
+                ["type"] = "array",
+                ["description"] = "Lista de textos/nomes por slot (ex: ['Ana', 'Bruno', 'Carla']). Se tiver só 1 item, repete em todos os slots ativos.",
+                ["items"] = Prop("string", "Texto do slot")
+            },
+            ["sub_texts"] = new Dictionary<string, object>
+            {
+                ["type"] = "array",
+                ["description"] = "Lista opcional de subtextos abaixo do texto principal.",
+                ["items"] = Prop("string", "Subtexto do slot")
+            },
+            ["enabled_slots"] = new Dictionary<string, object>
+            {
+                ["type"] = "array",
+                ["description"] = "Números dos slots (base 1) a gravar, ex: [1, 2, 5]. Omitido = todos.",
+                ["items"] = Prop("integer", "Número do slot (1..N)")
+            },
+            ["csv_text"] = Prop("string", "Conteúdo CSV/TXT opcional (ex: 'Nome;Subtexto' ou 'Slot;Nome;Subtexto', 1 linha por chaveiro)."),
+            ["optimize_slot_order"] = Prop("boolean", "Se true (padrão), ordena os slots em Zig-Zag (serpentina) para reduzir deslocamentos G0."),
+            ["padding_mm"] = Prop("number", "Margem interna de segurança dentro de cada slot em mm (padrão 3)."),
+            ["speed_mm_min"] = Prop("integer", "Velocidade de gravação mm/min."),
+            ["max_power_pct"] = Prop("integer", "Potência máxima %."),
+            ["passes"] = Prop("integer", "Número de passadas."),
+            ["relief_mode"] = Prop("string", "None, DeepUniform ou DepthMap3D."),
+            ["cross_hatch"] = Prop("boolean", "Alternar horizontal/vertical entre passadas."),
+            ["cleanup_pass"] = Prop("boolean", "Executar passada de limpeza contra fuligem."),
+            ["air_assist"] = Prop("boolean", "Ligar Air Assist (M8/M9)."),
+            ["z_step_mm"] = Prop("number", "Descida em Z por passada em mm."),
+            ["font_family"] = Prop("string", "Nome da fonte (ex: 'Hershey (Traço Único)', 'Arial')."),
+            ["font_fill"] = Prop("boolean", "Se true e for fonte TrueType, preenche o texto com scanline.")
+        }, new[] { "source_mode" })),
+        Tool("configure_app_settings", "Altera configurações seguras do LaserIA solicitadas pelo usuário (retorno automático para 0,0 ao finalizar, coordenadas X/Y de estacionamento, framing padrão, Air Assist e notificação ao concluir).", Obj(new()
+        {
+            ["return_to_origin_on_complete"] = Prop("boolean", "Se true, o laser volta automaticamente para X0 Y0 (ou coordenadas configuradas) ao concluir."),
+            ["return_origin_x_mm"] = Prop("number", "Posição X de retorno ao concluir (mm, padrão 0)."),
+            ["return_origin_y_mm"] = Prop("number", "Posição Y de retorno ao concluir (mm, padrão 0)."),
+            ["default_framing_speed"] = Prop("integer", "Velocidade padrão do framing (mm/min)."),
+            ["default_framing_power_s"] = Prop("integer", "Potência guia padrão do framing (S)."),
+            ["has_air_assist"] = Prop("boolean", "Define se a máquina possui Air Assist."),
+            ["notify_on_complete"] = Prop("boolean", "Ativar notificação externa ao concluir trabalho."),
+            ["electricity_cost_per_kwh"] = Prop("number", "Custo da energia elétrica por kWh (para estimativa de orçamento)."),
+            ["material_cost_per_m2"] = Prop("number", "Custo do material por m² (para estimativa de orçamento)."),
+            ["machine_power_draw_watts"] = Prop("number", "Consumo médio da máquina em Watts (para estimativa de energia)."),
+            ["machine_hourly_rate"] = Prop("number", "Custo/hora de uso da máquina (opcional).")
+        }, Array.Empty<string>())),
+        Tool("create_material_test_grid", "Gera matriz de teste Velocidade x Potência, teste de corte, teste mecânico ou rampa de foco (RampTest) para calibrar um material.", Obj(new()
+        {
+            ["test_kind"] = Prop("string", "Grid (padrão), CuttingTest, ShakeTest ou RampTest."),
             ["title"] = Prop("string", "Título gravado acima da grade."),
             ["mode"] = Prop("string", "Fill (gravação) ou Line (corte)."),
             ["columns"] = Prop("integer", "Colunas 2..10."),
@@ -218,7 +295,15 @@ public static class AiToolRegistry
             ["file_name"] = Prop("string", "Nome do arquivo (opcional).")
         }, Array.Empty<string>())),
         Tool("clear_workspace", "Limpa o trabalho e preview atual da mesa.", Obj(new(), Array.Empty<string>())),
-        Tool("simulate_job_summary", "Retorna relatório detalhado de tempo estimado, distância queimando vs deslocamento, limites e avisos do trabalho atual.", Obj(new(), Array.Empty<string>())),
+        Tool("simulate_job_summary", "Retorna relatório detalhado de tempo estimado, distância queimando vs deslocamento, limites, estimativa de custo/energia/material e avisos do trabalho atual.", Obj(new(), Array.Empty<string>())),
+        Tool("get_job_history", "Consulta o histórico recente de trabalhos concluídos/interrompidos e estatísticas de produção (tempo total, área, custo e calibração de tempo).", Obj(new()
+        {
+            ["limit"] = Prop("integer", "Quantidade de registros recentes (padrão 20).")
+        }, Array.Empty<string>())),
+        Tool("request_resume_last_job", "SOLICITA CONFIRMAÇÃO do usuário para retomar o último trabalho interrompido a partir da linha salva (ou linha escolhida). Nunca executa imediatamente.", Obj(new()
+        {
+            ["from_line"] = Prop("integer", "Linha G-code inicial (base 1). Omitido = retoma exatamente da próxima linha após a parada.")
+        }, Array.Empty<string>())),
 
         // SafetyGate Protected Physical Actions
         Tool("request_framing", "SOLICITA CONFIRMAÇÃO do usuário para mover o laser ao redor da área do trabalho com feixe guia fraco. Nunca executa imediatamente.", Obj(new()
@@ -245,7 +330,97 @@ public static class AiToolRegistry
         {
             ["setting_number"] = Prop("integer", "Número do parâmetro GRBL (ex: 101)."),
             ["value"] = Prop("number", "Novo valor numérico.")
-        }, new[] { "setting_number", "value" }))
+        }, new[] { "setting_number", "value" })),
+        Tool("apply_rotary_transform", "Aplica compensação cônica (Cone Warp), fatiamento antideslizamento (Split-Marking), cálculo Full-Wrap 360° e tradução para 4º eixo A no trabalho atual.", Obj(new()
+        {
+            ["diameter_large_mm"] = Prop("number", "Diâmetro maior em mm."),
+            ["diameter_small_mm"] = Prop("number", "Diâmetro menor em mm (igual ao maior para cilindro)."),
+            ["cone_length_mm"] = Prop("number", "Comprimento do trecho cônico em mm."),
+            ["split_strip_mm"] = Prop("number", "Largura da faixa Split-Marking em mm (0 = desligado; 2..5 recomendado)."),
+            ["overlap_mm"] = Prop("number", "Sobreposição Full-Wrap 360° em mm (padrão 0.15)."),
+            ["translate_to_axis_a"] = Prop("boolean", "Traduzir Y para 4º eixo A."),
+            ["axis_a_in_degrees"] = Prop("boolean", "Eixo A em graus (true padrão) ou mm.")
+        }, Array.Empty<string>())),
+        Tool("generate_finger_joint_box", "Gera caixa paramétrica com encaixes Finger-Joint (OpenTop, ClosedLid, SlidingLid, HingedLid, DisplayStand), divisórias internas e compensação de kerf usando espessura real medida.", Obj(new()
+        {
+            ["style"] = Prop("string", "OpenTop, ClosedLid, SlidingLid, HingedLid ou DisplayStand."),
+            ["inner_width_mm"] = Prop("number", "Largura interna mm."),
+            ["inner_depth_mm"] = Prop("number", "Profundidade interna mm."),
+            ["inner_height_mm"] = Prop("number", "Altura interna mm."),
+            ["thickness_mm"] = Prop("number", "Espessura real do material (ex: 2.85)."),
+            ["finger_width_mm"] = Prop("number", "Largura aproximada do dente mm."),
+            ["kerf_mm"] = Prop("number", "Compensação de kerf mm (padrão 0.12)."),
+            ["divider_cols"] = Prop("integer", "Divisórias verticais."),
+            ["divider_rows"] = Prop("integer", "Divisórias horizontais."),
+            ["include_labels"] = Prop("boolean", "Gravar nomes das peças.")
+        }, new[] { "inner_width_mm", "inner_depth_mm", "inner_height_mm" })),
+        Tool("generate_living_hinge", "Gera dobradiça flexível paramétrica (StraightInterleaved, Wave, DiamondLattice) com cálculo de raio mínimo seguro.", Obj(new()
+        {
+            ["pattern"] = Prop("string", "StraightInterleaved, Wave ou DiamondLattice."),
+            ["width_mm"] = Prop("number", "Largura mm."),
+            ["height_mm"] = Prop("number", "Altura mm."),
+            ["thickness_mm"] = Prop("number", "Espessura mm."),
+            ["material"] = Prop("string", "MDF, Plywood ou Acrylic."),
+            ["target_bend_radius_mm"] = Prop("number", "Raio de curvatura desejado mm.")
+        }, Array.Empty<string>())),
+        Tool("generate_jigsaw_overlay", "Gera grade de corte de quebra-cabeça (Jigsaw) em curvas orgânicas.", Obj(new()
+        {
+            ["rows"] = Prop("integer", "Número de linhas."),
+            ["cols"] = Prop("integer", "Número de colunas."),
+            ["width_mm"] = Prop("number", "Largura mm."),
+            ["height_mm"] = Prop("number", "Altura mm."),
+            ["seed"] = Prop("integer", "Semente aleatória.")
+        }, Array.Empty<string>())),
+        Tool("generate_auto_inlay", "Modo Marchetaria: gera base fêmea + inserto macho espelhado com kerf invertido.", Obj(new()
+        {
+            ["kerf_mm"] = Prop("number", "Kerf mm."),
+            ["tolerance_mm"] = Prop("number", "Tolerância extra macho mm."),
+            ["mirror_male"] = Prop("boolean", "Espelhar inserto macho."),
+            ["pocket_fill"] = Prop("boolean", "Incluir gravação de bolso na base fêmea.")
+        }, Array.Empty<string>())),
+        Tool("generate_batch_code", "Gera QR Code vetorial (URL, Pix, Wi-Fi) ou código de barras Code 128B na mesa.", Obj(new()
+        {
+            ["kind"] = Prop("string", "qr, pix, wifi ou barcode."),
+            ["payload"] = Prop("string", "Texto, link ou código."),
+            ["pix_key"] = Prop("string", "Chave Pix."),
+            ["merchant_name"] = Prop("string", "Nome recebedor Pix."),
+            ["merchant_city"] = Prop("string", "Cidade Pix."),
+            ["ssid"] = Prop("string", "Nome rede Wi-Fi."),
+            ["password"] = Prop("string", "Senha Wi-Fi."),
+            ["size_mm"] = Prop("number", "Largura/tamanho em mm.")
+        }, new[] { "kind" })),
+        Tool("split_passthrough_job", "Fatia trabalho maior que a mesa em seções Pass-Through com marcas de registro.", Obj(new()
+        {
+            ["usable_bed_height_mm"] = Prop("number", "Altura útil da mesa mm."),
+            ["margin_mm"] = Prop("number", "Margem de segurança mm.")
+        }, Array.Empty<string>())),
+        Tool("get_maintenance_hour_meter", "Consulta o horímetro ponderado do laser e alertas preventivos (lente, correias, guias).", Obj(new(), Array.Empty<string>())),
+        Tool("check_material_safety", "Verifica no Escudo Físico (450 nm) se um material é tóxico (PVC/vinil/ABS/PTFE), requer preparo (vidro/acrílico claro/azulejo/espelho) ou é seguro.", Obj(new()
+        {
+            ["material"] = Prop("string", "Nome do material informado pelo usuário.")
+        }, new[] { "material" })),
+        Tool("optimize_laser_spot", "Calcula o passo de varredura ideal (L/mm e mm) para o spot da máquina (ex: 0,08 mm na TTS-10 Pro) e limite de aceleração Y ($121).", Obj(new()
+        {
+            ["material"] = Prop("string", "Material alvo (MDF, Ardósia, Inox, Couro, Acrílico).")
+        }, new[] { "material" })),
+        Tool("generate_micro_calibration", "Gera mini-matriz econômica 3×3 cm no canto da mesa para calibrar um material novo gastando quase zero chapa.", Obj(new()
+        {
+            ["material_name"] = Prop("string", "Nome do material novo."),
+            ["corner"] = Prop("string", "BottomLeft, BottomRight, TopLeft ou TopRight.")
+        }, new[] { "material_name" })),
+        Tool("check_esp32_sd_dispatch", "Avalia o peso do trabalho atual e recomenda envio offline ao cartão TF da TTS-10 Pro (ESP32) quando for longo/pesado.", Obj(new(), Array.Empty<string>())),
+        Tool("get_lens_health_status", "Consulta o histórico de contraste óptico da lente C-Lens e alerta queda de potência efetiva.", Obj(new()
+        {
+            ["preset_id"] = Prop("string", "Preset opcional.")
+        }, Array.Empty<string>())),
+        Tool("generate_product_mockup", "Gera mockup fotorrealista local do trabalho atual em MDF, Pinus, Couro, Ardósia, Acrílico Preto ou Copo Térmico Preto.", Obj(new()
+        {
+            ["material"] = Prop("string", "MdfRaw, PineWood, LeatherBrown, LeatherBlack, SlateStone, BlackAcrylic ou BlackThermalTumbler.")
+        }, Array.Empty<string>())),
+        Tool("apply_machine_catalog_preset", "Aplica um dos 12 perfis de máquinas conhecidas do mercado (ex: twotrees-tts10-pro, sculpfun-s30-pro-10w, xtool-d1-pro-20w, k40-co2-40w).", Obj(new()
+        {
+            ["machine_id"] = Prop("string", "ID da máquina do catálogo.")
+        }, new[] { "machine_id" }))
     };
 
     private static GeminiToolDefinition Tool(string name, string desc, object schema) =>

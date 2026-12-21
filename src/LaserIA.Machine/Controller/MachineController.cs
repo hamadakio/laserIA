@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using LaserIA.Core.GCode;
+using LaserIA.Core.Jobs;
 using LaserIA.Core.Settings;
 using LaserIA.Machine.Drivers;
 using LaserIA.Machine.Transports;
@@ -22,7 +23,27 @@ public sealed record JobProgress(
     int TotalLines,
     double Percent,
     TimeSpan Elapsed,
-    TimeSpan EstimatedRemaining);
+    TimeSpan EstimatedRemaining,
+    int CurrentLineNumber = 0,
+    string CurrentLineText = "",
+    string JobName = "",
+    string Status = "Idle",
+    string? StatusMessage = null);
+
+public sealed record JobCompletionEvent(
+    string JobName,
+    string Status,
+    TimeSpan Elapsed,
+    int CompletedLines,
+    int TotalLines,
+    bool ReturnedToOrigin,
+    string? ErrorMessage = null);
+
+public sealed record ManualFocusPrompt(
+    string Instruction,
+    double DeltaMm,
+    string PassLabel,
+    DateTime TimestampUtc);
 
 public sealed class MachineController : IAsyncDisposable
 {
@@ -48,11 +69,19 @@ public sealed class MachineController : IAsyncDisposable
 
     // Buffered streaming accounting
     private readonly Queue<int> _inFlightLineLengths = new();
+    private readonly ConcurrentQueue<string> _recentJobLines = new();
+    private List<string> _activeJobLines = new();
+    private string _currentJobName = string.Empty;
+    private TimeSpan? _estimatedJobDuration;
+    private TimeSpan _pausedAccumulated = TimeSpan.Zero;
+    private DateTime? _pauseStartedUtc;
     private int _inFlightBytes = 0;
     private int _completedLines = 0;
     private int _totalJobLines = 0;
     private DateTime _jobStartUtc;
     private bool _isPaused;
+    private TaskCompletionSource<bool>? _manualFocusTcs;
+    private ManualFocusPrompt? _currentManualFocusPrompt;
 
     public bool IsConnected => _transport is { IsConnected: true };
     public bool IsJobRunning => _jobProgress.IsRunning;
@@ -61,13 +90,26 @@ public sealed class MachineController : IAsyncDisposable
     public string ActiveTransportName => _transport?.TransportName ?? "Desconectado";
     public MachineTelemetry Telemetry => _telemetry;
     public JobProgress CurrentJobProgress => _jobProgress;
+    public ManualFocusPrompt? CurrentManualFocusPrompt => _currentManualFocusPrompt;
 
     public event Action<MachineTelemetry>? TelemetryUpdated;
     public event Action<JobProgress>? JobProgressUpdated;
+    public event Action<JobCompletionEvent>? JobFinished;
     public event Action<string>? ConsoleLineLogged;
     public event Action<string>? AlarmRaised;
+    public event Action<ManualFocusPrompt>? ManualFocusRequired;
+
+    public bool ConfirmManualFocusStep()
+    {
+        var tcs = _manualFocusTcs;
+        _currentManualFocusPrompt = null;
+        if (tcs == null) return false;
+        return tcs.TrySetResult(true);
+    }
 
     public IReadOnlyList<string> GetConsoleSnapshot() => _consoleHistory.ToArray();
+    public IReadOnlyList<string> GetRecentJobLinesSnapshot() => _recentJobLines.ToArray();
+    public IReadOnlyList<string> GetActiveJobLinesSnapshot() => _activeJobLines.ToArray();
     public IReadOnlyDictionary<int, double> GetGrblSettingsSnapshot() => new Dictionary<int, double>(_grblSettings);
 
     public async Task ConnectAsync(IMachineTransport transport, FirmwareKind firmware = FirmwareKind.Grbl, CancellationToken ct = default)
@@ -149,6 +191,8 @@ public sealed class MachineController : IAsyncDisposable
     {
         try { _framingCts?.Cancel(); } catch { }
         try { _jobCts?.Cancel(); } catch { }
+        _manualFocusTcs?.TrySetCanceled();
+        _currentManualFocusPrompt = null;
         _isPaused = false;
         if (_transport is { IsConnected: true })
         {
@@ -215,19 +259,31 @@ public sealed class MachineController : IAsyncDisposable
 
     public async Task PauseJobAsync()
     {
-        _isPaused = true;
+        if (!_isPaused)
+        {
+            _isPaused = true;
+            _pauseStartedUtc = DateTime.UtcNow;
+        }
         if (_transport is { IsConnected: true } && _driver.PauseRealtimeByte.HasValue)
             await _transport.SendRealtimeByteAsync(_driver.PauseRealtimeByte.Value);
-        _jobProgress = _jobProgress with { IsPaused = true };
+        _jobProgress = _jobProgress with { IsPaused = true, Status = "Paused" };
         JobProgressUpdated?.Invoke(_jobProgress);
     }
 
     public async Task ResumeJobAsync()
     {
-        _isPaused = false;
+        if (_isPaused)
+        {
+            _isPaused = false;
+            if (_pauseStartedUtc.HasValue)
+            {
+                _pausedAccumulated += DateTime.UtcNow - _pauseStartedUtc.Value;
+                _pauseStartedUtc = null;
+            }
+        }
         if (_transport is { IsConnected: true } && _driver.ResumeRealtimeByte.HasValue)
             await _transport.SendRealtimeByteAsync(_driver.ResumeRealtimeByte.Value);
-        _jobProgress = _jobProgress with { IsPaused = false };
+        _jobProgress = _jobProgress with { IsPaused = false, Status = "Running" };
         JobProgressUpdated?.Invoke(_jobProgress);
     }
 
@@ -364,41 +420,87 @@ public sealed class MachineController : IAsyncDisposable
         await tcs.Task.WaitAsync(timeout, ct);
     }
 
-    public Task StartStreamingAsync(IEnumerable<string> gcodeLines, StreamingMode mode = StreamingMode.Buffered, CancellationToken ct = default)
+    public async Task StartStreamingAsync(
+        IEnumerable<string> gcodeLines,
+        StreamingMode mode = StreamingMode.Buffered,
+        CancellationToken ct = default,
+        bool returnToOriginOnComplete = false,
+        double returnX = 0.0,
+        double returnY = 0.0,
+        string? jobName = null,
+        TimeSpan? estimatedDuration = null,
+        int startFromLine = 1,
+        int exhaustPostJobSeconds = 0,
+        string? exhaustOnCmd = null,
+        string? exhaustOffCmd = null)
     {
         if (_transport is not { IsConnected: true })
             throw new InvalidOperationException("Máquina desconectada.");
         if (_jobProgress.IsRunning)
             throw new InvalidOperationException("Já existe um trabalho em execução.");
 
-        var lines = gcodeLines
+        if (IsFraming)
+            await CancelFramingAsync();
+
+        var rawLines = gcodeLines
             .Select(l => l.Trim())
-            .Where(l => l.Length > 0 && !l.StartsWith(';'))
+            .Where(l => l.Length > 0 && (!l.StartsWith(';') || l.StartsWith("; @MANUAL_Z_STEP", StringComparison.OrdinalIgnoreCase)))
             .ToList();
 
-        if (lines.Count == 0)
+        if (rawLines.Count == 0)
             throw new InvalidOperationException("Nenhum comando G-code executável para enviar.");
+
+        var lines = startFromLine > 1
+            ? JobRecoveryService.BuildResumeLines(rawLines, startFromLine)
+                .Select(l => l.Trim())
+                .Where(l => l.Length > 0 && !l.StartsWith(';'))
+                .ToList()
+            : rawLines;
+
+        if (startFromLine > 1)
+            LogConsole($"[JOB] Retomando trabalho a partir da linha {Math.Clamp(startFromLine, 1, rawLines.Count)}/{rawLines.Count}.");
 
         _jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _isPaused = false;
+        _pauseStartedUtc = null;
+        _pausedAccumulated = TimeSpan.Zero;
         _totalJobLines = lines.Count;
         _completedLines = 0;
         _inFlightBytes = 0;
+        _activeJobLines = lines;
+        _currentJobName = string.IsNullOrWhiteSpace(jobName) ? "Trabalho Laser" : jobName.Trim();
+        _estimatedJobDuration = estimatedDuration;
+        while (_recentJobLines.TryDequeue(out _)) { }
         lock (_ackLock)
         {
             _inFlightLineLengths.Clear();
             _syncAckWaiters.Clear();
         }
         _jobStartUtc = DateTime.UtcNow;
-        _jobProgress = new(true, false, 0, 0, _totalJobLines, 0, TimeSpan.Zero, TimeSpan.Zero);
+        var initialEta = estimatedDuration.HasValue && estimatedDuration.Value > TimeSpan.Zero ? estimatedDuration.Value : TimeSpan.Zero;
+        _jobProgress = new(true, false, 0, 0, _totalJobLines, 0, TimeSpan.Zero, initialEta, 0, lines[0], _currentJobName, "Running", null);
         JobProgressUpdated?.Invoke(_jobProgress);
 
-        _jobTask = Task.Run(() => StreamLinesLoopAsync(lines, mode, _jobCts.Token), CancellationToken.None);
-        return Task.CompletedTask;
+        _jobTask = Task.Run(() => StreamLinesLoopAsync(
+            lines, mode, returnToOriginOnComplete, returnX, returnY,
+            exhaustPostJobSeconds, exhaustOnCmd, exhaustOffCmd, _jobCts.Token), CancellationToken.None);
     }
 
-    private async Task StreamLinesLoopAsync(List<string> lines, StreamingMode mode, CancellationToken ct)
+    private async Task StreamLinesLoopAsync(
+        List<string> lines,
+        StreamingMode mode,
+        bool returnToOriginOnComplete,
+        double returnX,
+        double returnY,
+        int exhaustPostJobSeconds,
+        string? exhaustOnCmd,
+        string? exhaustOffCmd,
+        CancellationToken ct)
     {
+        string finalStatus = "Completed";
+        string? finalMessage = null;
+        bool returnedToOrigin = false;
+
         try
         {
             int sent = 0;
@@ -406,9 +508,65 @@ public sealed class MachineController : IAsyncDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 while (_isPaused)
-                    await Task.Delay(30, ct);
+                {
+                    UpdateProgress(sent, i);
+                    await Task.Delay(50, ct);
+                }
 
                 var line = lines[i];
+                if (line.StartsWith("; @MANUAL_Z_STEP", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Drain any in-flight buffered commands before pausing for human Z adjustment
+                    var wStart = DateTime.UtcNow;
+                    while (!ct.IsCancellationRequested && (DateTime.UtcNow - wStart).TotalSeconds < 20)
+                    {
+                        int rem;
+                        lock (_ackLock) rem = _inFlightLineLengths.Count;
+                        if (rem == 0) break;
+                        await Task.Delay(15, ct);
+                    }
+                    if (_transport is { IsConnected: true })
+                        await SendLineWithAckAsync(_driver.BuildLaserOffCommand(), TimeSpan.FromSeconds(5), ct);
+
+                    double deltaMm = 0.0;
+                    string passLabel = "";
+                    foreach (var tok in line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (tok.StartsWith("delta=", StringComparison.OrdinalIgnoreCase) &&
+                            double.TryParse(tok[6..], NumberStyles.Float, CultureInfo.InvariantCulture, out var dVal))
+                            deltaMm = Math.Abs(dVal);
+                        else if (tok.StartsWith("pass=", StringComparison.OrdinalIgnoreCase))
+                            passLabel = tok[5..];
+                    }
+                    string dirText = line.Contains("delta=-", StringComparison.OrdinalIgnoreCase) ? "baixar" : "subir";
+                    string msg = string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Foco manual ({0}): gire a torre espiral para {1} o cabeçote em {2:0.##} mm e confirme para continuar.",
+                        string.IsNullOrEmpty(passLabel) ? "Z-Step" : $"passada {passLabel}", dirText, deltaMm);
+                    var prompt = new ManualFocusPrompt(msg, deltaMm, passLabel, DateTime.UtcNow);
+                    _currentManualFocusPrompt = prompt;
+                    var focusTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _manualFocusTcs = focusTcs;
+                    _pauseStartedUtc = DateTime.UtcNow;
+                    _jobProgress = _jobProgress with { IsPaused = true, Status = "WaitingManualFocus", StatusMessage = msg };
+                    JobProgressUpdated?.Invoke(_jobProgress);
+                    LogConsole($"[FOCO MANUAL] {msg}");
+                    ManualFocusRequired?.Invoke(prompt);
+                    using (ct.Register(() => focusTcs.TrySetCanceled(ct)))
+                        await focusTcs.Task;
+                    _manualFocusTcs = null;
+                    _currentManualFocusPrompt = null;
+                    if (_pauseStartedUtc.HasValue)
+                    {
+                        _pausedAccumulated += DateTime.UtcNow - _pauseStartedUtc.Value;
+                        _pauseStartedUtc = null;
+                    }
+                    _jobProgress = _jobProgress with { IsPaused = false, Status = "Running", StatusMessage = null };
+                    JobProgressUpdated?.Invoke(_jobProgress);
+                    sent++;
+                    continue;
+                }
+
                 var byteLen = line.Length + 1;
 
                 if (mode == StreamingMode.Buffered)
@@ -449,7 +607,11 @@ public sealed class MachineController : IAsyncDisposable
                     sent++;
                 }
 
-                UpdateProgress(sent);
+                _recentJobLines.Enqueue($"#{i + 1}: {line}");
+                while (_recentJobLines.Count > 12)
+                    _recentJobLines.TryDequeue(out _);
+
+                UpdateProgress(sent, i);
             }
 
             // Wait remaining in-flight acks in buffered mode
@@ -460,41 +622,171 @@ public sealed class MachineController : IAsyncDisposable
                 lock (_ackLock) remaining = _inFlightLineLengths.Count;
                 if (remaining == 0) break;
                 await Task.Delay(15, ct);
-                UpdateProgress(lines.Count);
+                UpdateProgress(lines.Count, lines.Count - 1);
             }
 
-            LogConsole("[JOB] Trabalho concluído com sucesso.");
+            if (!ct.IsCancellationRequested && returnToOriginOnComplete && _transport is { IsConnected: true })
+            {
+                try
+                {
+                    LogConsole(string.Format(CultureInfo.InvariantCulture, "[JOB] Retornando laser para posição X{0:0.##} Y{1:0.##}.", returnX, returnY));
+                    await SendLineWithAckAsync(_driver.BuildLaserOffCommand(), TimeSpan.FromSeconds(5), ct);
+                    await SendLineWithAckAsync("G90", TimeSpan.FromSeconds(5), ct);
+                    await SendLineWithAckAsync(
+                        string.Format(CultureInfo.InvariantCulture, "G0 X{0:0.###} Y{1:0.###}", returnX, returnY),
+                        TimeSpan.FromSeconds(15), ct);
+                    returnedToOrigin = true;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    LogConsole($"[JOB] Aviso ao retornar para origem: {ex.Message}");
+                }
+            }
+
+            if (!ct.IsCancellationRequested && exhaustPostJobSeconds > 0 && _transport is { IsConnected: true })
+            {
+                try
+                {
+                    int exSec = Math.Clamp(exhaustPostJobSeconds, 1, 300);
+                    string onCmd = string.IsNullOrWhiteSpace(exhaustOnCmd) ? "M7" : exhaustOnCmd.Trim();
+                    string offCmd = string.IsNullOrWhiteSpace(exhaustOffCmd) ? "M9" : exhaustOffCmd.Trim();
+                    LogConsole($"[EXHAUST] Pós-exaustão ativa por {exSec}s ({onCmd} -> {offCmd}).");
+                    await SendLineWithAckAsync(onCmd, TimeSpan.FromSeconds(5), ct);
+                    for (int rem = exSec; rem > 0; rem--)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        _jobProgress = _jobProgress with
+                        {
+                            IsRunning = true,
+                            Status = "Exhausting",
+                            StatusMessage = $"Exaustão pós-trabalho: {rem}s restantes...",
+                            EstimatedRemaining = TimeSpan.FromSeconds(rem)
+                        };
+                        JobProgressUpdated?.Invoke(_jobProgress);
+                        await Task.Delay(1000, ct);
+                    }
+                    await SendLineWithAckAsync(offCmd, TimeSpan.FromSeconds(5), ct);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    LogConsole($"[EXHAUST] Aviso na pós-exaustão: {ex.Message}");
+                }
+            }
+
+            finalStatus = "Completed";
+            finalMessage = returnedToOrigin
+                ? string.Format(CultureInfo.InvariantCulture, "Concluído — laser retornou para X{0:0.##} Y{1:0.##}.", returnX, returnY)
+                : "Trabalho concluído com sucesso.";
+            LogConsole($"[JOB] {finalMessage}");
         }
         catch (OperationCanceledException)
         {
+            finalStatus = "Cancelled";
+            finalMessage = "Envio cancelado.";
             LogConsole("[JOB] Envio cancelado.");
         }
         catch (Exception ex)
         {
+            finalStatus = "Error";
+            finalMessage = ex.Message;
             LogConsole($"[JOB ERROR] {ex.Message}");
         }
         finally
         {
+            var elapsed = GetActiveElapsed();
+            var finalCompleted = finalStatus == "Completed" ? _totalJobLines : _completedLines;
+            var finalPct = finalStatus == "Completed"
+                ? 100.0
+                : (_totalJobLines > 0 ? Math.Min(100.0, (_completedLines * 100.0) / _totalJobLines) : 0.0);
+            var lastLineText = _activeJobLines.Count > 0
+                ? _activeJobLines[Math.Clamp(finalCompleted - 1, 0, _activeJobLines.Count - 1)]
+                : string.Empty;
+
+            _pauseStartedUtc = null;
             _jobProgress = _jobProgress with
             {
                 IsRunning = false,
                 IsPaused = false,
-                CompletedLines = _completedLines,
-                Percent = _totalJobLines > 0 ? Math.Min(100.0, (_completedLines * 100.0) / _totalJobLines) : 100.0
+                CompletedLines = finalCompleted,
+                Percent = Math.Round(finalPct, 1),
+                Elapsed = elapsed,
+                EstimatedRemaining = TimeSpan.Zero,
+                CurrentLineNumber = finalCompleted,
+                CurrentLineText = lastLineText,
+                JobName = _currentJobName,
+                Status = finalStatus,
+                StatusMessage = finalMessage
             };
             JobProgressUpdated?.Invoke(_jobProgress);
+            JobFinished?.Invoke(new JobCompletionEvent(
+                _currentJobName,
+                finalStatus,
+                elapsed,
+                finalCompleted,
+                _totalJobLines,
+                returnedToOrigin,
+                finalStatus == "Error" ? finalMessage : null));
         }
     }
 
-    private void UpdateProgress(int sentLines)
+    private TimeSpan GetActiveElapsed()
     {
-        var elapsed = DateTime.UtcNow - _jobStartUtc;
-        var pct = _totalJobLines > 0 ? Math.Clamp((_completedLines * 100.0) / _totalJobLines, 0, 100) : 0;
-        var eta = pct > 1.0
-            ? TimeSpan.FromSeconds(elapsed.TotalSeconds * (100.0 - pct) / pct)
-            : TimeSpan.Zero;
+        var raw = DateTime.UtcNow - _jobStartUtc - _pausedAccumulated;
+        if (_pauseStartedUtc.HasValue)
+            raw -= (DateTime.UtcNow - _pauseStartedUtc.Value);
+        return raw < TimeSpan.Zero ? TimeSpan.Zero : raw;
+    }
 
-        _jobProgress = new(true, _isPaused, sentLines, _completedLines, _totalJobLines, Math.Round(pct, 1), elapsed, eta);
+    private void UpdateProgress(int sentLines, int lastSentIndex)
+    {
+        var elapsed = GetActiveElapsed();
+        var pct = _totalJobLines > 0 ? Math.Clamp((_completedLines * 100.0) / _totalJobLines, 0, 100) : 0;
+
+        TimeSpan eta = TimeSpan.Zero;
+        double rateEtaSec = pct > 0.5 ? elapsed.TotalSeconds * (100.0 - pct) / pct : -1;
+        double estEtaSec = _estimatedJobDuration.HasValue && _estimatedJobDuration.Value > TimeSpan.Zero
+            ? Math.Max(0, _estimatedJobDuration.Value.TotalSeconds * (1.0 - pct / 100.0))
+            : -1;
+
+        if (pct >= 10.0 && rateEtaSec >= 0)
+            eta = TimeSpan.FromSeconds(rateEtaSec);
+        else if (estEtaSec >= 0 && rateEtaSec >= 0)
+        {
+            double alpha = Math.Clamp(pct / 10.0, 0.0, 1.0);
+            eta = TimeSpan.FromSeconds((1.0 - alpha) * estEtaSec + alpha * rateEtaSec);
+        }
+        else if (estEtaSec >= 0)
+            eta = TimeSpan.FromSeconds(estEtaSec);
+        else if (rateEtaSec >= 0)
+            eta = TimeSpan.FromSeconds(rateEtaSec);
+
+        int currentLineNum = _totalJobLines > 0 ? Math.Clamp(_completedLines + 1, 1, _totalJobLines) : 0;
+        string currentLineText = string.Empty;
+        if (_activeJobLines.Count > 0)
+        {
+            int idx = Math.Clamp(lastSentIndex, 0, _activeJobLines.Count - 1);
+            currentLineText = _activeJobLines[idx];
+        }
+
+        _jobProgress = new(
+            true,
+            _isPaused,
+            sentLines,
+            _completedLines,
+            _totalJobLines,
+            Math.Round(pct, 1),
+            elapsed,
+            eta,
+            currentLineNum,
+            currentLineText,
+            _currentJobName,
+            _isPaused ? "Paused" : "Running",
+            null);
         JobProgressUpdated?.Invoke(_jobProgress);
     }
 

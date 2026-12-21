@@ -25,9 +25,12 @@ export class Canvas2DRenderer {
     this.stampSizeMm = { w: 0, h: 0 };
 
     this.showCamera = true;
+    this.showJigOverlay = true;
     this.showTravels = false;
     this.cameraOpacity = 0.45;
     this.cameraImg = null;
+    this.activeJig = null;
+    this.activeJigSlots = [];
 
     this.laserX = 0;
     this.laserY = 0;
@@ -71,6 +74,8 @@ export class Canvas2DRenderer {
       : (this.cutPolygon.length >= 3 ? [this.cutPolygon] : []);
     this.cutInnerCount = Number(state.cutAroundInnerCount || 0);
     this.bounds = nextBounds;
+    this.activeJig = state.activeJig || null;
+    this.activeJigSlots = Array.isArray(state.activeJigSlots) ? state.activeJigSlots : [];
     this.render();
   }
 
@@ -537,6 +542,11 @@ export class Canvas2DRenderer {
     ctx.strokeStyle = '#10b981';
     ctx.beginPath(); ctx.moveTo(bx0, byBottom); ctx.lineTo(bx0, byBottom - 35); ctx.stroke();
 
+    // Active Keychain Jig slot overlay (visible even in Step 2 engraving!)
+    if (this.showJigOverlay && this.activeJig && this.activeJigSlots.length > 0) {
+      this._drawJigOverlay(ctx);
+    }
+
     // Used Bed Area Highlight (drawn live under the job as it moves/scales/rotates)
     const isTransforming = this.isDraggingJob || this.isScalingJob || this.isRotatingJob;
     let areaInfo = null;
@@ -803,5 +813,86 @@ export class Canvas2DRenderer {
     ctx.moveTo(lx - 11, ly); ctx.lineTo(lx + 11, ly);
     ctx.moveTo(lx, ly - 11); ctx.lineTo(lx, ly + 11);
     ctx.stroke();
+  }
+
+  _drawJigOverlay(ctx) {
+    const jig = this.activeJig;
+    const clear = Number(jig.clearanceMm || 0);
+    const shape = Number(jig.shape || 0);
+    const holeD = Number(jig.holeDiameterMm || 0);
+    const holeMargin = Number(jig.holeMarginMm || 3.5);
+    const cornerR = Number(jig.cornerRadiusMm || 4) + clear * 0.5;
+
+    ctx.save();
+    for (const s of this.activeJigSlots) {
+      const pw = s.width + clear;
+      const ph = s.height + clear;
+      const px = s.centerX - pw * 0.5;
+      const py = s.centerY - ph * 0.5;
+      const [sx0, syBot] = this.worldToScreen(px, py);
+      const [sx1, syTop] = this.worldToScreen(px + pw, py + ph);
+      const rw = sx1 - sx0;
+      const rh = syBot - syTop;
+
+      // Pocket outline
+      ctx.strokeStyle = 'rgba(129, 140, 248, 0.72)';
+      ctx.fillStyle = 'rgba(99, 102, 241, 0.06)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      if (shape === 0) {
+        ctx.ellipse((sx0 + sx1) * 0.5, (syTop + syBot) * 0.5, rw * 0.5, rh * 0.5, 0, 0, Math.PI * 2);
+      } else if (shape === 4) {
+        const cx = (sx0 + sx1) * 0.5;
+        const cy = (syTop + syBot) * 0.5;
+        const r = Math.min(rw, rh) * 0.5;
+        for (let i = 0; i < 6; i++) {
+          const a = (Math.PI / 3) * i - Math.PI / 6;
+          const vx = cx + r * Math.cos(a);
+          const vy = cy + r * Math.sin(a);
+          if (i === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+      } else if (shape === 3 && ctx.roundRect) {
+        ctx.roundRect(sx0, syTop, rw, rh, Math.min(cornerR * this.scale, rw * 0.4, rh * 0.4));
+      } else {
+        ctx.rect(sx0, syTop, rw, rh);
+      }
+      ctx.fill();
+      ctx.stroke();
+
+      // Safe engraving inner box
+      const [ix0, iyBot] = this.worldToScreen(s.safeX, s.safeY);
+      const [ix1, iyTop] = this.worldToScreen(s.safeX + s.safeWidth, s.safeY + s.safeHeight);
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      ctx.strokeRect(ix0, iyTop, ix1 - ix0, iyBot - iyTop);
+
+      // Keyring hole indicator
+      if (holeD > 0.5) {
+        const hy = s.y + s.height - holeMargin - holeD * 0.5;
+        const [hx, hsy] = this.worldToScreen(s.centerX, hy);
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(hx, hsy, Math.max(2, holeD * 0.5 * this.scale), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Slot index badge
+      const badge = `#${s.index}`;
+      ctx.setLineDash([]);
+      ctx.font = '700 10.5px Consolas, monospace';
+      const tw = ctx.measureText(badge).width + 6;
+      const bx = sx0 + 3;
+      const by = syBot - 15;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(bx, by, tw, 13);
+      ctx.fillStyle = '#a5b4fc';
+      ctx.fillText(badge, bx + 3, by + 10);
+    }
+    ctx.restore();
   }
 }

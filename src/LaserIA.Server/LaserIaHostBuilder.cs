@@ -3,10 +3,13 @@ using System.Net.Sockets;
 using LaserIA.AI.Agent;
 using LaserIA.AI.Gemini;
 using LaserIA.AI.Workspace;
+using LaserIA.Cam.Vector;
 using LaserIA.Camera;
+using LaserIA.Core.Jobs;
 using LaserIA.Core.Materials;
 using LaserIA.Core.Settings;
 using LaserIA.Machine.Controller;
+using LaserIA.Machine.Transports;
 using LaserIA.Server.Endpoints;
 using LaserIA.Server.Services;
 using Microsoft.Extensions.FileProviders;
@@ -29,13 +32,28 @@ public static class LaserIaHostBuilder
 
         builder.Services.AddSingleton(settings);
         builder.Services.AddSingleton<MaterialLibraryService>();
+        builder.Services.AddSingleton<JigLibraryService>();
+        builder.Services.AddSingleton<JobHistoryService>();
+        builder.Services.AddSingleton<JobRecoveryService>();
+        builder.Services.AddSingleton<LaserHourMeterService>();
+        builder.Services.AddSingleton<LensHealthHistoryService>();
+        builder.Services.AddSingleton<RotaryProfileService>();
+        builder.Services.AddSingleton<Esp32SdCardClient>();
         builder.Services.AddSingleton<MachineController>();
         builder.Services.AddSingleton<CameraStateService>();
+        builder.Services.AddSingleton<VisualSafetySentinel>();
         builder.Services.AddSingleton<WorkspaceStateService>();
         builder.Services.AddSingleton<IWorkspaceContext>(sp => sp.GetRequiredService<WorkspaceStateService>());
-        builder.Services.AddSingleton<IGeminiClient, GeminiClient>();
+        builder.Services.AddSingleton<IGeminiClient, UnifiedAiClient>();
+        builder.Services.AddSingleton<VisionAutoCalibrator>();
+        builder.Services.AddSingleton<MaterialScientistService>();
+        builder.Services.AddSingleton<MachineVisualDoctor>();
+        builder.Services.AddSingleton<PhotoStudioAutoCurator>();
+        builder.Services.AddSingleton<OrderToBatchParser>();
         builder.Services.AddSingleton<SafetyGate>();
         builder.Services.AddSingleton<LaserAiAgent>();
+        builder.Services.AddSingleton<NotificationService>();
+        builder.Services.AddSingleton<JobLifecycleTracker>();
         builder.Services.AddSingleton<WebSocketHub>();
 
         builder.Services.ConfigureHttpJsonOptions(opts =>
@@ -62,10 +80,31 @@ public static class LaserIaHostBuilder
         app.UseWebSockets();
 
         var hub = app.Services.GetRequiredService<WebSocketHub>();
+        var machine = app.Services.GetRequiredService<MachineController>();
+        var workspace = app.Services.GetRequiredService<WorkspaceStateService>();
         hub.AttachEvents(
-            app.Services.GetRequiredService<MachineController>(),
-            app.Services.GetRequiredService<WorkspaceStateService>(),
+            machine,
+            workspace,
             app.Services.GetRequiredService<CameraStateService>());
+        var notif = app.Services.GetRequiredService<NotificationService>();
+        notif.AttachEvents(machine);
+        app.Services.GetRequiredService<JobLifecycleTracker>().Attach(machine, workspace);
+
+        var camService = app.Services.GetRequiredService<CameraStateService>();
+        var sentinel = app.Services.GetRequiredService<VisualSafetySentinel>();
+        hub.AttachSentinel(sentinel);
+        sentinel.AnomalyTriggered += ev =>
+            _ = notif.SendCriticalAlertAsync($"LaserIA — ALERTA CRÍTICO ({ev.Kind})", $"{ev.Summary} | Ação: {ev.ActionTaken}");
+        sentinel.StartLoop(
+            () => machine.IsJobRunning,
+            () => camService.GetBestBedViewJpeg(),
+            async action =>
+            {
+                if (action == SentinelAction.EmergencyStop)
+                    await machine.EmergencyStopAsync();
+                else if (action == SentinelAction.Pause)
+                    await machine.PauseJobAsync();
+            });
 
         app.Use(async (ctx, next) =>
         {

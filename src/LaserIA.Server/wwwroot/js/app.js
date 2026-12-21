@@ -1,7 +1,9 @@
-import { Canvas2DRenderer } from './canvas2d.js?v=20261218e';
-import { Canvas3DRenderer } from './canvas3d.js?v=20261218e';
-import { AiCopilot } from './ai-copilot.js?v=20261218e';
-import { ManualDock } from './manual-dock.js?v=20261218e';
+import { Canvas2DRenderer } from './canvas2d.js?v=20261221e';
+import { Canvas3DRenderer } from './canvas3d.js?v=20261221e';
+import { AiCopilot } from './ai-copilot.js?v=20261221e';
+import { ManualDock } from './manual-dock.js?v=20261221e';
+import { AdvancedStudioUI } from './advanced-ui.js?v=20261221e';
+import { WorkbenchVoiceController } from './workbench-voice.js?v=20261221e';
 
 class LaserIaApp {
   constructor() {
@@ -20,6 +22,8 @@ class LaserIaApp {
     this.canvas3d = new Canvas3DRenderer(this.canvas3dEl);
     this.copilot = new AiCopilot(() => this.refreshWorkspace());
     this.dock = new ManualDock(this);
+    this.advancedUi = new AdvancedStudioUI(this);
+    this.voice = new WorkbenchVoiceController(this);
 
     this._bindTopbarAndViewport();
     this._connectWebSocket();
@@ -32,6 +36,7 @@ class LaserIaApp {
     document.getElementById('btnMode2D').onclick = () => this.setViewMode('2d');
     document.getElementById('btnMode3D').onclick = () => this.setViewMode('3d');
     document.getElementById('chkShowCameraOverlay').onchange = (e) => { this.canvas2d.showCamera = e.target.checked; this.canvas2d.render(); };
+    document.getElementById('chkShowJigOverlay').onchange = (e) => { this.canvas2d.showJigOverlay = e.target.checked; this.canvas2d.render(); };
     document.getElementById('chkShowTravels').onchange = (e) => { this.canvas2d.showTravels = e.target.checked; this.canvas2d.render(); };
 
     document.getElementById('btnFitView').onclick = () => this.canvas2d.fitToBed();
@@ -172,6 +177,7 @@ class LaserIaApp {
       this.canvas2d.clearTrail();
       fetch('/api/machine/action/start', { method: 'POST' });
     };
+    document.getElementById('btnSaveProject').onclick = () => { window.location.href = '/api/workspace/project/export'; };
     document.getElementById('btnExportGCode').onclick = () => { window.location.href = '/api/workspace/export-gcode'; };
 
     document.getElementById('btnEmergencyStop').onclick = () => fetch('/api/machine/action/stop', { method: 'POST' });
@@ -227,6 +233,17 @@ class LaserIaApp {
       b.onclick = () => document.getElementById(b.dataset.closeModal).classList.add('hidden');
     });
     document.getElementById('btnOpenCameraModal').onclick = () => this.openCameraModal();
+    document.getElementById('btnOpenMonitorModal').onclick = () => this.openMonitorModal();
+    document.getElementById('btnOpenMonitorFromSettings').onclick = () => {
+      document.getElementById('settingsModal').classList.add('hidden');
+      this.openMonitorModal();
+    };
+    document.getElementById('btnCopyMonitorUrl').onclick = async () => {
+      const url = document.getElementById('monitorUrlBox').textContent;
+      try { await navigator.clipboard.writeText(url); } catch { }
+      document.getElementById('btnCopyMonitorUrl').textContent = '✓ Copiado!';
+      setTimeout(() => { document.getElementById('btnCopyMonitorUrl').textContent = '📋 Copiar Endereço'; }, 1800);
+    };
     document.getElementById('btnOpenSettingsModal').onclick = () => this.openSettingsModal();
     document.getElementById('btnSaveSettings').onclick = () => this.saveSettings();
     document.getElementById('btnTestGeminiKey').onclick = () => this.testGeminiKey();
@@ -234,6 +251,60 @@ class LaserIaApp {
     document.getElementById('setGeminiKey').addEventListener('change', () => {
       if (document.getElementById('setGeminiKey').value.trim()) this.loadGeminiModels();
     });
+
+    // Settings tabs
+    document.querySelectorAll('.modal-tab[data-stab]').forEach((tab) => {
+      tab.onclick = () => this._switchSettingsTab(tab.dataset.stab);
+    });
+    document.getElementById('setAiProvider').onchange = () => this._syncProviderSections();
+    document.getElementById('btnPresetOllama').onclick = () => {
+      document.getElementById('setAiProvider').value = '1';
+      document.getElementById('setLocalEndpoint').value = 'http://127.0.0.1:11434';
+      this._syncProviderSections();
+      this.loadLocalModels();
+    };
+    document.getElementById('btnPresetLmStudio').onclick = () => {
+      document.getElementById('setAiProvider').value = '2';
+      document.getElementById('setLocalEndpoint').value = 'http://127.0.0.1:1234/v1';
+      this._syncProviderSections();
+      this.loadLocalModels();
+    };
+    document.getElementById('btnRefreshLocalModels').onclick = () => this.loadLocalModels();
+    document.getElementById('btnTestLocalModel').onclick = () => this.testLocalModel();
+    document.getElementById('setLocalModelSelect').onchange = (e) => {
+      if (e.target.value) document.getElementById('setLocalModelInput').value = e.target.value;
+    };
+    document.getElementById('btnRefreshGuidePreview').onclick = () => this.refreshGuidePreview();
+    document.getElementById('setGuideProfile').onchange = () => this.refreshGuidePreview();
+    document.getElementById('setIncludeGuide').onchange = () => this.refreshGuidePreview();
+    document.getElementById('setAutoManifest').onchange = () => this.refreshGuidePreview();
+    document.getElementById('setNotifProvider').onchange = () => this._syncNotificationSections();
+    document.getElementById('btnTestNotification').onclick = () => this.testNotification();
+  }
+
+  _switchSettingsTab(tabName) {
+    document.querySelectorAll('.modal-tab[data-stab]').forEach((b) =>
+      b.classList.toggle('active', b.dataset.stab === tabName));
+    document.querySelectorAll('.settings-tab-pane[data-spane]').forEach((p) =>
+      p.classList.toggle('hidden', p.dataset.spane !== tabName));
+    if (tabName === 'guide') this.refreshGuidePreview();
+  }
+
+  _syncProviderSections() {
+    const provider = Number(document.getElementById('setAiProvider').value);
+    const isGemini = provider === 0;
+    document.getElementById('setGeminiSection').classList.toggle('hidden', !isGemini);
+    document.getElementById('setLocalSection').classList.toggle('hidden', isGemini);
+    const ep = document.getElementById('setLocalEndpoint');
+    if (provider === 1 && !ep.value.trim()) ep.value = 'http://127.0.0.1:11434';
+    if (provider === 2 && !ep.value.trim()) ep.value = 'http://127.0.0.1:1234/v1';
+  }
+
+  _syncNotificationSections() {
+    const p = document.getElementById('setNotifProvider').value;
+    document.getElementById('notifNtfyGroup').classList.toggle('hidden', p !== 'Ntfy');
+    document.getElementById('notifTelegramGroup').classList.toggle('hidden', p !== 'Telegram');
+    document.getElementById('notifWebhookGroup').classList.toggle('hidden', p !== 'Webhook');
   }
 
   setViewMode(mode) {
@@ -320,12 +391,23 @@ class LaserIaApp {
     const meta = document.getElementById('jobMetaLabel');
     if (s?.hasJob && s.drawingBounds?.isValid) {
       const b = s.drawingBounds;
-      meta.textContent = `${s.jobName} • ${b.width.toFixed(1)}×${b.height.toFixed(1)}mm (${(b.width / 10).toFixed(2)}×${(b.height / 10).toFixed(2)}cm) @ X${b.minX.toFixed(1)} Y${b.minY.toFixed(1)} • ${s.lineCount} linhas${s.cutAround?.enabled ? ` • +CutAround (${s.cutAround.marginMm}mm)` : ''}`;
+      const c = data.costEstimate;
+      const costStr = c && c.durationMinutes >= 0
+        ? ` • ~${this._fmtMinutes(c.durationMinutes)} • Est. ${c.currencySymbol} ${Number(c.totalCost || 0).toFixed(2).replace('.', ',')}`
+        : '';
+      meta.textContent = `${s.jobName} • ${b.width.toFixed(1)}×${b.height.toFixed(1)}mm (${(b.width / 10).toFixed(2)}×${(b.height / 10).toFixed(2)}cm) @ X${b.minX.toFixed(1)} Y${b.minY.toFixed(1)} • ${s.lineCount} linhas${s.cutAround?.enabled ? ` • +CutAround (${s.cutAround.marginMm}mm)` : ''}${costStr}`;
     } else {
       meta.textContent = 'Mesa vazia — arraste foto, SVG, DXF ou G-code, ou peça à IA →';
     }
     this._syncTransformInputs();
     if (this.canvas2d.innerCutMode === 'select') this.loadInnerCutCandidates();
+  }
+
+  _fmtMinutes(min) {
+    const totalSec = Math.max(0, Math.round(Number(min || 0) * 60));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
   _syncTransformInputs() {
@@ -355,6 +437,8 @@ class LaserIaApp {
       else if (msg.type === 'console') this.dock.appendConsoleLine(msg.payload.line);
       else if (msg.type === 'workspace_updated') this.refreshWorkspace();
       else if (msg.type === 'camera_frame') this.canvas2d.refreshCameraFrame();
+      else if (msg.type === 'sentinel_alert') this.advancedUi.showSentinelAlert(msg.payload || {});
+      else if (msg.type === 'manual_focus_required') this.advancedUi.showManualFocusPrompt(msg.payload || {});
     };
     ws.onclose = () => setTimeout(() => this._connectWebSocket(), 2000);
   }
@@ -540,27 +624,61 @@ class LaserIaApp {
     document.getElementById('cameraModal').classList.remove('hidden');
   }
 
+  async openMonitorModal() {
+    const st = await (await fetch('/api/monitor/status')).json();
+    document.getElementById('monitorQrImg').src = `/api/monitor/qrcode?t=${Date.now()}`;
+    document.getElementById('monitorUrlBox').textContent = st.monitorUrl;
+    document.getElementById('monitorOpenLink').href = st.monitorUrl;
+    document.getElementById('monitorModal').classList.remove('hidden');
+  }
+
   async loadSettings() {
     const s = await (await fetch('/api/settings')).json();
-    document.getElementById('aiModelBadge').textContent = s.gemini?.modelId || 'gemini-3.5-flash-lite';
-    document.getElementById('chkSpeakReplies').checked = !!s.gemini?.voiceAutoSpeakReplies;
+    const g = s.gemini || {};
+    const provider = Number(g.provider || 0);
+    const activeModel = g.activeModelId || g.modelId || 'gemini-3.5-flash-lite';
+    document.getElementById('aiModelBadge').textContent =
+      provider === 1 ? `Ollama • ${activeModel}`
+        : provider === 2 ? `Local • ${activeModel}`
+          : activeModel;
+    document.getElementById('chkSpeakReplies').checked = !!g.voiceAutoSpeakReplies;
     this.canvas2d.cameraOpacity = s.cameraCalibration?.overlayOpacity ?? 0.45;
     await this.copilot.loadUsage();
   }
 
   async openSettingsModal() {
     const s = await (await fetch('/api/settings')).json();
+    const g = s.gemini || {};
+    const provider = Number(g.provider || 0);
+    document.getElementById('setAiProvider').value = String(provider);
     document.getElementById('setGeminiKey').value = '';
-    document.getElementById('setGeminiKey').placeholder = s.gemini.hasApiKey ? '•••••••• (chave salva; digite para trocar)' : 'AIza...';
-    document.getElementById('testKeyResult').textContent = s.gemini.hasApiKey ? 'Chave configurada.' : 'Nenhuma chave configurada.';
+    document.getElementById('setGeminiKey').placeholder = g.hasApiKey ? '•••••••• (chave salva; digite para trocar)' : 'AIza...';
+    document.getElementById('setLocalEndpoint').value = g.localEndpointUrl || (provider === 2 ? 'http://127.0.0.1:1234/v1' : 'http://127.0.0.1:11434');
+    document.getElementById('setLocalApiKey').value = '';
+    document.getElementById('setLocalApiKey').placeholder = g.hasLocalApiKey ? '•••••••• (salva)' : 'Opcional (LM Studio/Groq)';
+    document.getElementById('setLocalModelInput').value = g.localModelId || 'qwen2.5:7b';
+    document.getElementById('setLocalContext').value = String(g.localContextLength || 8192);
+    document.getElementById('setLocalTools').checked = g.localModelSupportsTools !== false;
+    document.getElementById('setLocalVision').checked = !!g.localModelSupportsVision;
 
-    await this.loadGeminiModels(s.gemini.modelId, s.gemini.plannerModelId, s.gemini.executorModelId);
+    document.getElementById('setIncludeGuide').checked = g.includeProgramGuide !== false;
+    document.getElementById('setGuideProfile').value = g.programGuideProfile || 'Complete';
+    document.getElementById('setAutoManifest').checked = g.autoGenerateCapabilityManifest !== false;
+    document.getElementById('setCustomInstructions').value = g.customSystemInstructions || '';
 
-    document.getElementById('setThinkingLevel').value = String(s.gemini.thinkingLevel ?? 1);
+    document.getElementById('testKeyResult').textContent = provider === 0
+      ? (g.hasApiKey ? 'Chave Gemini configurada.' : 'Nenhuma chave configurada.')
+      : `Provedor local configurado: ${g.localModelId || 'qwen2.5:7b'}`;
+
+    this._syncProviderSections();
+    await this.loadGeminiModels(g.modelId, g.plannerModelId, g.executorModelId);
+    if (provider !== 0) await this.loadLocalModels(g.localModelId);
+
+    document.getElementById('setThinkingLevel').value = String(g.thinkingLevel ?? 1);
     const dualChk = document.getElementById('setDualOrch');
-    dualChk.checked = !!s.gemini.enableDualModelOrchestration;
-    document.getElementById('setPlannerThinking').value = String(s.gemini.plannerThinkingLevel ?? 2);
-    document.getElementById('setExecutorThinking').value = String(s.gemini.executorThinkingLevel ?? 1);
+    dualChk.checked = !!g.enableDualModelOrchestration;
+    document.getElementById('setPlannerThinking').value = String(g.plannerThinkingLevel ?? 2);
+    document.getElementById('setExecutorThinking').value = String(g.executorThinkingLevel ?? 1);
     const syncDualVis = () => document.getElementById('setDualGrid').classList.toggle('hidden', !dualChk.checked);
     dualChk.onchange = syncDualVis;
     syncDualVis();
@@ -575,7 +693,33 @@ class LaserIaApp {
     document.getElementById('setMaxPwm').value = m.maxPwm;
     document.getElementById('setMaxSpeed').value = m.maxSpeedMmMin;
     document.getElementById('setAirAssist').checked = !!m.hasAirAssist;
+    document.getElementById('setReturnOrigin').checked = m.returnToOriginOnJobComplete !== false;
+    document.getElementById('setReturnX').value = m.returnOriginXMm ?? 0;
+    document.getElementById('setReturnY').value = m.returnOriginYMm ?? 0;
+    document.getElementById('setCurrency').value = m.currencySymbol || 'R$';
+    document.getElementById('setElecKwh').value = m.electricityCostPerKwh ?? 0.95;
+    document.getElementById('setPowerDrawW').value = m.machinePowerDrawWatts ?? 120;
+    document.getElementById('setMatM2').value = m.materialCostPerM2 ?? 45;
+    document.getElementById('setHourlyRate').value = m.machineHourlyRate ?? 0;
 
+    const n = s.notifications || {};
+    document.getElementById('setNotifEnabled').checked = !!n.enableExternalNotifications;
+    document.getElementById('setNotifProvider').value = n.provider || 'Ntfy';
+    document.getElementById('setNotifMilestone').value = String(n.notifyMilestonePct || 0);
+    document.getElementById('setNtfyUrl').value = n.ntfyServerUrl || 'https://ntfy.sh';
+    document.getElementById('setNtfyTopic').value = n.ntfyTopic || '';
+    document.getElementById('setTgToken').value = '';
+    document.getElementById('setTgToken').placeholder = n.hasTelegramBotToken ? '•••••••• (salvo)' : '123456:ABC...';
+    document.getElementById('setTgChatId').value = n.telegramChatId || '';
+    document.getElementById('setWebhookUrl').value = n.webhookUrl || '';
+    document.getElementById('setNotifComplete').checked = n.notifyOnComplete !== false;
+    document.getElementById('setNotifAlarm').checked = n.notifyOnAlarm !== false;
+    document.getElementById('setRemotePin').value = '';
+    document.getElementById('setRemotePin').placeholder = n.hasRemotePin ? '•••• (PIN salvo; deixe vazio para manter)' : 'Deixe vazio para sem PIN (ex: 1234)';
+    document.getElementById('notifTestResult').textContent = '';
+    this._syncNotificationSections();
+
+    this._switchSettingsTab('ai');
     document.getElementById('settingsModal').classList.remove('hidden');
   }
 
@@ -588,7 +732,7 @@ class LaserIaApp {
     const resp = await fetch('/api/ai/models', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apiKey: typedKey })
+      body: JSON.stringify({ apiKey: typedKey, provider: 0 })
     });
     const data = await resp.json();
     const models = data.models || [];
@@ -605,10 +749,82 @@ class LaserIaApp {
       executorSel.innerHTML = renderOpts(models.some((m) => m.id === targetE) ? targetE : activeId);
     }
     this.copilot.setAvailableModels(models);
-    if (data.warning) {
+    if (data.warning && Number(document.getElementById('setAiProvider').value) === 0) {
       document.getElementById('testKeyResult').textContent = `⚠ ${data.warning}`;
     }
     return data;
+  }
+
+  async loadLocalModels(selectedId = null) {
+    const sel = document.getElementById('setLocalModelSelect');
+    const inp = document.getElementById('setLocalModelInput');
+    const resEl = document.getElementById('testKeyResult');
+    const provider = Number(document.getElementById('setAiProvider').value);
+    const endpoint = document.getElementById('setLocalEndpoint').value.trim();
+    const localKey = document.getElementById('setLocalApiKey').value.trim() || null;
+
+    resEl.textContent = 'Buscando modelos no servidor local...';
+    const resp = await fetch('/api/ai/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, localEndpointUrl: endpoint, localApiKey: localKey })
+    });
+    const data = await resp.json();
+    const models = data.models || [];
+    const current = selectedId || inp.value.trim() || '';
+    if (models.length > 0) {
+      sel.innerHTML = models.map((m) => `<option value="${m.id}" ${m.id === current ? 'selected' : ''}>${m.displayName || m.id}</option>`).join('');
+      if (!inp.value.trim()) inp.value = models[0].id;
+      resEl.textContent = `✓ ${models.length} modelo(s) encontrado(s) no servidor local.`;
+      this.copilot.setAvailableModels(models);
+    } else {
+      sel.innerHTML = '<option value="">Nenhum modelo listado</option>';
+      resEl.textContent = data.warning ? `⚠ ${data.warning}` : 'Nenhum modelo retornado pelo servidor local.';
+    }
+  }
+
+  async testLocalModel() {
+    const resEl = document.getElementById('testKeyResult');
+    const provider = Number(document.getElementById('setAiProvider').value);
+    const endpoint = document.getElementById('setLocalEndpoint').value.trim();
+    const localKey = document.getElementById('setLocalApiKey').value.trim() || null;
+    const modelId = document.getElementById('setLocalModelInput').value.trim() || document.getElementById('setLocalModelSelect').value;
+
+    resEl.textContent = `Testando conexão com ${modelId}...`;
+    const r = await fetch('/api/ai/test-key', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, localEndpointUrl: endpoint, localApiKey: localKey, modelId })
+    });
+    const data = await r.json();
+    resEl.textContent = data.ok ? `✓ Conectado (${modelId})! Resposta: ${data.reply}` : `✕ ${data.error}`;
+  }
+
+  async refreshGuidePreview() {
+    const profile = document.getElementById('setGuideProfile').value;
+    const includeGuide = document.getElementById('setIncludeGuide').checked;
+    const autoManifest = document.getElementById('setAutoManifest').checked;
+    const custom = document.getElementById('setCustomInstructions').value || '';
+    const qs = new URLSearchParams({
+      profile,
+      includeGuide: String(includeGuide),
+      autoManifest: String(autoManifest),
+      custom
+    });
+    const r = await fetch(`/api/ai/system-guide?${qs.toString()}`);
+    if (r.ok) {
+      const data = await r.json();
+      document.getElementById('guidePreviewBox').textContent = data.guideText || '(Guia desativado — nenhuma instrução adicional enviada)';
+      document.getElementById('guideTokenBadge').textContent = `~${data.estimatedTokens} tok • ${data.toolCount} tools`;
+    }
+  }
+
+  async testNotification() {
+    const resEl = document.getElementById('notifTestResult');
+    resEl.textContent = 'Salvando e enviando teste...';
+    await this.saveSettings(false);
+    const r = await fetch('/api/notifications/test', { method: 'POST' });
+    const d = await r.json();
+    resEl.textContent = r.ok && d.ok ? `✓ ${d.message}` : `✕ ${d.error || 'Falha ao enviar teste.'}`;
   }
 
   async testGeminiKey() {
@@ -619,6 +835,7 @@ class LaserIaApp {
     const r = await fetch('/api/ai/test-key', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        provider: 0,
         apiKey: document.getElementById('setGeminiKey').value,
         modelId: document.getElementById('setGeminiModel').value
       })
@@ -627,10 +844,22 @@ class LaserIaApp {
     resEl.textContent = data.ok ? `✓ Conectado (${document.getElementById('setGeminiModel').value})! Resposta: ${data.reply}` : `✕ ${data.error}`;
   }
 
-  async saveSettings() {
+  async saveSettings(closeModal = true) {
+    const localModel = document.getElementById('setLocalModelInput').value.trim() || document.getElementById('setLocalModelSelect').value || 'qwen2.5:7b';
     const payload = {
+      provider: Number(document.getElementById('setAiProvider').value),
       geminiApiKey: document.getElementById('setGeminiKey').value || null,
       geminiModelId: document.getElementById('setGeminiModel').value,
+      localEndpointUrl: document.getElementById('setLocalEndpoint').value.trim(),
+      localModelId: localModel,
+      localApiKey: document.getElementById('setLocalApiKey').value || null,
+      localModelSupportsTools: document.getElementById('setLocalTools').checked,
+      localModelSupportsVision: document.getElementById('setLocalVision').checked,
+      localContextLength: Number(document.getElementById('setLocalContext').value) || 8192,
+      includeProgramGuide: document.getElementById('setIncludeGuide').checked,
+      programGuideProfile: document.getElementById('setGuideProfile').value,
+      autoGenerateCapabilityManifest: document.getElementById('setAutoManifest').checked,
+      customSystemInstructions: document.getElementById('setCustomInstructions').value || '',
       thinkingLevel: Number(document.getElementById('setThinkingLevel').value),
       enableDualModelOrchestration: document.getElementById('setDualOrch').checked,
       plannerModelId: document.getElementById('setPlannerModel').value,
@@ -648,11 +877,32 @@ class LaserIaApp {
         maxPwm: Number(document.getElementById('setMaxPwm').value),
         maxSpeedMmMin: Number(document.getElementById('setMaxSpeed').value),
         hasAirAssist: document.getElementById('setAirAssist').checked,
-        enforceBedLimits: true
+        enforceBedLimits: true,
+        returnToOriginOnJobComplete: document.getElementById('setReturnOrigin').checked,
+        returnOriginXMm: Number(document.getElementById('setReturnX').value) || 0,
+        returnOriginYMm: Number(document.getElementById('setReturnY').value) || 0,
+        currencySymbol: document.getElementById('setCurrency').value.trim() || 'R$',
+        electricityCostPerKwh: Number(document.getElementById('setElecKwh').value) || 0,
+        machinePowerDrawWatts: Number(document.getElementById('setPowerDrawW').value) || 120,
+        materialCostPerM2: Number(document.getElementById('setMatM2').value) || 0,
+        machineHourlyRate: Number(document.getElementById('setHourlyRate').value) || 0
+      },
+      notifications: {
+        enableExternalNotifications: document.getElementById('setNotifEnabled').checked,
+        provider: document.getElementById('setNotifProvider').value,
+        ntfyServerUrl: document.getElementById('setNtfyUrl').value.trim(),
+        ntfyTopic: document.getElementById('setNtfyTopic').value.trim(),
+        telegramBotToken: document.getElementById('setTgToken').value || null,
+        telegramChatId: document.getElementById('setTgChatId').value.trim(),
+        webhookUrl: document.getElementById('setWebhookUrl').value.trim(),
+        notifyOnComplete: document.getElementById('setNotifComplete').checked,
+        notifyOnAlarm: document.getElementById('setNotifAlarm').checked,
+        notifyMilestonePct: Number(document.getElementById('setNotifMilestone').value) || 0,
+        remoteControlPin: document.getElementById('setRemotePin').value.trim() || null
       }
     };
     await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    document.getElementById('settingsModal').classList.add('hidden');
+    if (closeModal) document.getElementById('settingsModal').classList.add('hidden');
     await this.loadSettings();
     await this.refreshWorkspace();
   }

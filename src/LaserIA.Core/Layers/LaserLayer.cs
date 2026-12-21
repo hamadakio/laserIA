@@ -7,6 +7,13 @@ public enum LayerMode
     OffsetFill = 2
 }
 
+public enum AirAssistLevel
+{
+    Off = 0,
+    LowM7 = 1,
+    HighM8 = 2
+}
+
 public sealed class LaserLayer
 {
     public string Id { get; set; } = "C00";
@@ -22,7 +29,17 @@ public sealed class LaserLayer
     public double FillIntervalMm { get; set; } = 0.15;
     public double FillAngleDeg { get; set; } = 0.0;
     public bool AirAssist { get; set; } = true;
+    public AirAssistLevel AirAssistLevel { get; set; } = AirAssistLevel.HighM8;
     public string LaserMode { get; set; } = "M3";
+    public double KerfMm { get; set; } = 0.0;
+    public int TabCount { get; set; } = 0;
+    public double TabWidthMm { get; set; } = 2.0;
+    public double LeadInMm { get; set; } = 0.0;
+    public double LeadOutMm { get; set; } = 0.0;
+    public double OvercutMm { get; set; } = 0.0;
+    public double PerforationCutMm { get; set; } = 0.0;
+    public double PerforationGapMm { get; set; } = 0.0;
+    public double ZOffsetMm { get; set; } = 0.0;
     public bool Enabled { get; set; } = true;
     public int Order { get; set; } = 0;
 
@@ -37,6 +54,21 @@ public sealed class LaserLayer
         Passes = Math.Clamp(Passes, 1, 30);
         FillIntervalMm = Math.Clamp(FillIntervalMm, 0.03, 5.0);
         LaserMode = string.Equals(LaserMode?.Trim(), "M4", StringComparison.OrdinalIgnoreCase) ? "M4" : "M3";
+        KerfMm = double.IsFinite(KerfMm) ? Math.Clamp(KerfMm, 0.0, 2.0) : 0.0;
+        TabCount = Math.Clamp(TabCount, 0, 24);
+        TabWidthMm = double.IsFinite(TabWidthMm) ? Math.Clamp(TabWidthMm, 0.5, 15.0) : 2.0;
+        LeadInMm = double.IsFinite(LeadInMm) ? Math.Clamp(LeadInMm, 0.0, 5.0) : 0.0;
+        LeadOutMm = double.IsFinite(LeadOutMm) ? Math.Clamp(LeadOutMm, 0.0, 5.0) : 0.0;
+        OvercutMm = double.IsFinite(OvercutMm) ? Math.Clamp(OvercutMm, 0.0, 3.0) : 0.0;
+        PerforationCutMm = double.IsFinite(PerforationCutMm) ? Math.Clamp(PerforationCutMm, 0.0, 20.0) : 0.0;
+        PerforationGapMm = double.IsFinite(PerforationGapMm) ? Math.Clamp(PerforationGapMm, 0.0, 20.0) : 0.0;
+        ZOffsetMm = double.IsFinite(ZOffsetMm) ? Math.Clamp(ZOffsetMm, -10.0, 10.0) : 0.0;
+        if (!Enum.IsDefined(typeof(AirAssistLevel), AirAssistLevel))
+            AirAssistLevel = AirAssist ? AirAssistLevel.HighM8 : AirAssistLevel.Off;
+        if (!AirAssist && AirAssistLevel == AirAssistLevel.HighM8)
+            AirAssistLevel = AirAssistLevel.Off;
+        else if (AirAssist && AirAssistLevel == AirAssistLevel.Off)
+            AirAssistLevel = AirAssistLevel.HighM8;
     }
 
     public static List<LaserLayer> CreateDefaults() => new()

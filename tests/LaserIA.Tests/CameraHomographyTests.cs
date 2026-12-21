@@ -1,6 +1,5 @@
 using LaserIA.Camera;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 using Xunit;
 
 namespace LaserIA.Tests;
@@ -21,12 +20,13 @@ public sealed class CameraHomographyTests
             Assert.Equal(src[i].Item2, mapped.Y, 2);
         }
 
-        using var img = new Image<Rgb24>(320, 240, new Rgb24(40, 80, 120));
-        using var ms = new MemoryStream();
-        img.SaveAsJpeg(ms);
+        using var bmp = new SKBitmap(320, 240, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        bmp.Erase(new SKColor(40, 80, 120));
+        using var img = SKImage.FromBitmap(bmp);
+        using var data = img.Encode(SKEncodedImageFormat.Jpeg, 90);
 
         var warped = PerspectiveCalibrator.WarpToRectifiedBedJpeg(
-            ms.ToArray(),
+            data.ToArray(),
             new[] { 0.1, 0.9, 0.9, 0.9, 0.85, 0.1, 0.15, 0.1 },
             400, 400, 300);
 

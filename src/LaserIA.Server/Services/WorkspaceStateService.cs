@@ -1,3 +1,4 @@
+using System.Text.Json;
 using LaserIA.AI.Workspace;
 using LaserIA.Cam.Raster;
 using LaserIA.Cam.Vector;
@@ -5,6 +6,7 @@ using LaserIA.Camera;
 using LaserIA.Core.GCode;
 using LaserIA.Core.Layers;
 using LaserIA.Core.Materials;
+using LaserIA.Core.Projects;
 using LaserIA.Core.Settings;
 using LaserIA.Machine.Controller;
 
@@ -30,6 +32,7 @@ public sealed class WorkspaceStateService : IWorkspaceContext
     public AppSettings Settings { get; }
     public MachineController Machine { get; }
     public GCodeDocument Document { get; } = new();
+    public JigPreset? ActiveJig { get; private set; }
 
     public event Action? WorkspaceChanged;
 
@@ -39,6 +42,15 @@ public sealed class WorkspaceStateService : IWorkspaceContext
         Machine = machine;
         _camera = camera;
     }
+
+    public void SetActiveJig(JigPreset? jig)
+    {
+        lock (_lock)
+            ActiveJig = jig?.Clone();
+        WorkspaceChanged?.Invoke();
+    }
+
+    public void SaveSettings() => Settings.Save();
 
     public WorkspaceSnapshotInfo GetSnapshotInfo()
     {
@@ -62,7 +74,8 @@ public sealed class WorkspaceStateService : IWorkspaceContext
                 Document.EstimatedDuration,
                 Document.CutAroundConfig.Clone(),
                 camStatus.HasFrame,
-                camStatus.IsCalibrated);
+                camStatus.IsCalibrated,
+                ActiveJig?.Clone());
         }
     }
 
@@ -358,8 +371,118 @@ public sealed class WorkspaceStateService : IWorkspaceContext
         if (!cleanName.EndsWith(".nc", StringComparison.OrdinalIgnoreCase) && !cleanName.EndsWith(".gcode", StringComparison.OrdinalIgnoreCase))
             cleanName += ".nc";
         var full = Path.Combine(dir, cleanName);
-        File.WriteAllText(full, Document.ExportGCodeText());
+        File.WriteAllText(full, Document.ExportGCodeText(
+            Settings.Machine.ReturnToOriginOnJobComplete,
+            Settings.Machine.ReturnOriginXMm,
+            Settings.Machine.ReturnOriginYMm));
         return full;
+    }
+
+    public LaserProjectPackage ExportProjectPackage()
+    {
+        lock (_lock)
+        {
+            var pkg = new LaserProjectPackage
+            {
+                Version = 1,
+                SavedUtc = DateTime.UtcNow,
+                JobName = Document.JobName,
+                ActiveImageName = _activeImageName,
+                ActiveImageBase64 = _activeImageBytes != null ? Convert.ToBase64String(_activeImageBytes) : null,
+                ActiveVectorName = _activeVectorName,
+                ActiveVectorText = _activeVectorText,
+                IsDxf = _isDxf,
+                UserRotationDeg = _userRotationDeg,
+                Layers = _layers.Select(l => l.Clone()).ToList(),
+                CutAroundConfig = Document.HasCutAround ? Document.CutAroundConfig.Clone() : null,
+                RasterConfigJson = _lastRasterConfig != null ? JsonSerializer.SerializeToElement(_lastRasterConfig) : null,
+                ActiveJigJson = ActiveJig != null ? JsonSerializer.SerializeToElement(ActiveJig) : null,
+                RawGCodeText = (_activeImageBytes == null && string.IsNullOrWhiteSpace(_activeVectorText) && !Document.IsEmpty)
+                    ? Document.ExportGCodeText()
+                    : null
+            };
+            return pkg;
+        }
+    }
+
+    public void ImportProjectPackage(LaserProjectPackage pkg)
+    {
+        if (pkg == null) throw new ArgumentException("Arquivo de projeto inválido.");
+
+        JigPreset? loadedJig = null;
+        if (pkg.ActiveJigJson.HasValue && pkg.ActiveJigJson.Value.ValueKind == JsonValueKind.Object)
+        {
+            try { loadedJig = pkg.ActiveJigJson.Value.Deserialize<JigPreset>(); loadedJig?.ValidateAndClamp(); }
+            catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(pkg.ActiveImageBase64))
+        {
+            var imgBytes = Convert.FromBase64String(pkg.ActiveImageBase64);
+            RasterJobRequest? rCfg = null;
+            if (pkg.RasterConfigJson.HasValue && pkg.RasterConfigJson.Value.ValueKind == JsonValueKind.Object)
+            {
+                try { rCfg = pkg.RasterConfigJson.Value.Deserialize<RasterJobRequest>(); }
+                catch { }
+            }
+
+            LoadActiveImage(imgBytes, pkg.ActiveImageName ?? pkg.JobName, autoBuildInitialEngraving: false);
+            lock (_lock)
+            {
+                _userRotationDeg = pkg.UserRotationDeg;
+                ActiveJig = loadedJig;
+            }
+            BuildImageEngraving(rCfg ?? new RasterJobRequest { MaxPwm = Settings.Machine.MaxPwm }, preserveCutAround: false);
+            if (pkg.CutAroundConfig is { Enabled: true })
+                ApplyCutAround(pkg.CutAroundConfig.Clone());
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(pkg.ActiveVectorText))
+        {
+            var layers = pkg.Layers is { Count: > 0 } ? pkg.Layers : null;
+            if (pkg.IsDxf)
+            {
+                LoadVectorFile(pkg.ActiveVectorText, pkg.ActiveVectorName ?? pkg.JobName, isDxf: true);
+            }
+            else
+            {
+                var res = SvgImporter.Import(pkg.ActiveVectorText, layers, Settings.Machine.MaxPwm);
+                lock (_lock)
+                {
+                    _activeVectorText = pkg.ActiveVectorText;
+                    _activeVectorName = pkg.ActiveVectorName ?? pkg.JobName;
+                    _isDxf = false;
+                    _activeImageBytes = null;
+                    _activeImageName = null;
+                    _layers = res.Layers.Select(l => l.Clone()).ToList();
+                    _userRotationDeg = pkg.UserRotationDeg;
+                    ActiveJig = loadedJig;
+                    Document.LoadBaseCommands(res.Commands, _activeVectorName, Settings.Machine.MaxPwm);
+                    if (Math.Abs(_userRotationDeg) > 1e-4)
+                        Document.RotateDegrees(_userRotationDeg, Settings.Machine.MaxPwm);
+                }
+            }
+            if (pkg.CutAroundConfig is { Enabled: true })
+                ApplyCutAround(pkg.CutAroundConfig.Clone());
+            WorkspaceChanged?.Invoke();
+            return;
+        }
+
+        lock (_lock)
+        {
+            _activeImageBytes = null;
+            _activeImageName = null;
+            _activeVectorText = null;
+            _activeVectorName = null;
+            ActiveJig = loadedJig;
+            _userRotationDeg = 0;
+            if (!string.IsNullOrWhiteSpace(pkg.RawGCodeText))
+                Document.LoadFromText(pkg.RawGCodeText, pkg.JobName, Settings.Machine.MaxPwm);
+            else
+                Document.Clear();
+        }
+        WorkspaceChanged?.Invoke();
     }
 }
 
@@ -383,6 +506,9 @@ internal static class RasterReqExtensions
         ZStepMm = src.ZStepMm,
         AirAssist = src.AirAssist,
         CrossHatch = src.CrossHatch,
+        ReliefMode = src.ReliefMode,
+        CleanupPass = src.CleanupPass,
+        OverscanMm = src.OverscanMm,
         PhotoOptions = src.PhotoOptions.Clone()
     };
 }

@@ -89,7 +89,21 @@ public static class SvgImporter
             if (!baseLayer.Enabled) continue;
 
             int sMax = (int)Math.Round((baseLayer.MaxPowerPct / 100.0) * maxPwm);
-            double curZ = 0;
+            double curZ = baseLayer.ZOffsetMm;
+            bool useDefocusZ = Math.Abs(baseLayer.ZOffsetMm) > 0.001;
+            if (useDefocusZ)
+                AddCmd(commands, $"G0 Z{curZ.ToString("0.###", CultureInfo.InvariantCulture)}", baseLayer);
+
+            bool hasAdvancedCut = baseLayer.TabCount > 0 || baseLayer.LeadInMm > 0.05 || baseLayer.LeadOutMm > 0.05 ||
+                baseLayer.OvercutMm > 0.02 || (baseLayer.PerforationCutMm > 0.05 && baseLayer.PerforationGapMm > 0.05);
+            var procOpts = new VectorPathOptimizer.CutProcessOptions(
+                TabCount: baseLayer.TabCount,
+                TabWidthMm: baseLayer.TabWidthMm,
+                LeadInMm: baseLayer.LeadInMm,
+                LeadOutMm: baseLayer.LeadOutMm,
+                OvercutMm: baseLayer.OvercutMm,
+                PerforationCutMm: baseLayer.PerforationCutMm,
+                PerforationGapMm: baseLayer.PerforationGapMm);
 
             for (int pass = 1; pass <= baseLayer.Passes; pass++)
             {
@@ -99,10 +113,11 @@ public static class SvgImporter
                     AddCmd(commands, $"G0 Z{curZ.ToString("0.###", CultureInfo.InvariantCulture)}", baseLayer);
                 }
 
-                if (baseLayer.AirAssist) AddCmd(commands, "M8", baseLayer);
+                if (baseLayer.AirAssistLevel == AirAssistLevel.LowM7) AddCmd(commands, "M7", baseLayer);
+                else if (baseLayer.AirAssistLevel == AirAssistLevel.HighM8) AddCmd(commands, "M8", baseLayer);
                 AddCmd(commands, $"F{baseLayer.SpeedMmMin}", baseLayer);
 
-                var shapes = grp.ToList();
+                var shapes = VectorPathOptimizer.OptimizeSvgShapes(grp.ToList());
                 if (baseLayer.Mode is LayerMode.Fill or LayerMode.OffsetFill)
                 {
                     EmitScanlineFill(commands, shapes, baseLayer, sMax);
@@ -111,21 +126,40 @@ public static class SvgImporter
                 foreach (var shape in shapes)
                 {
                     if (shape.Points.Count < 2) continue;
-                    var p0 = shape.Points[0];
-                    AddCmd(commands, $"G0 X{p0.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{p0.Y.ToString("0.###", CultureInfo.InvariantCulture)} S0", baseLayer);
-                    AddCmd(commands, $"{baseLayer.LaserMode} S{sMax}", baseLayer);
-                    for (int pi = 1; pi < shape.Points.Count; pi++)
+                    var pts = shape.Points;
+                    if (shape.Closed && baseLayer.Mode == LayerMode.Line && baseLayer.KerfMm > 0.001 && pts.Count >= 3)
                     {
-                        var pt = shape.Points[pi];
-                        AddCmd(commands, $"G1 X{pt.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{pt.Y.ToString("0.###", CultureInfo.InvariantCulture)}", baseLayer);
+                        var offset = VectorPathOptimizer.ApplyKerfOffset(new[] { pts }, baseLayer.KerfMm * 0.5);
+                        if (offset.Count > 0) pts = offset[0];
                     }
-                    if (shape.Closed)
-                        AddCmd(commands, $"G1 X{p0.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{p0.Y.ToString("0.###", CultureInfo.InvariantCulture)}", baseLayer);
-                    AddCmd(commands, "M5 S0", baseLayer);
+
+                    if (shape.Closed && pts.Count >= 3 && baseLayer.Mode == LayerMode.Line && hasAdvancedCut)
+                    {
+                        VectorPathOptimizer.EmitClosedLoopAdvanced(
+                            line => AddCmd(commands, line, baseLayer),
+                            pts, sMax, baseLayer.LaserMode, procOpts);
+                    }
+                    else
+                    {
+                        var p0 = pts[0];
+                        AddCmd(commands, $"G0 X{p0.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{p0.Y.ToString("0.###", CultureInfo.InvariantCulture)} S0", baseLayer);
+                        AddCmd(commands, $"{baseLayer.LaserMode} S{sMax}", baseLayer);
+                        for (int pi = 1; pi < pts.Count; pi++)
+                        {
+                            var pt = pts[pi];
+                            AddCmd(commands, $"G1 X{pt.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{pt.Y.ToString("0.###", CultureInfo.InvariantCulture)}", baseLayer);
+                        }
+                        if (shape.Closed)
+                            AddCmd(commands, $"G1 X{p0.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{p0.Y.ToString("0.###", CultureInfo.InvariantCulture)}", baseLayer);
+                        AddCmd(commands, "M5 S0", baseLayer);
+                    }
                 }
 
-                if (baseLayer.AirAssist) AddCmd(commands, "M9", baseLayer);
+                if (baseLayer.AirAssistLevel != AirAssistLevel.Off) AddCmd(commands, "M9", baseLayer);
             }
+
+            if (useDefocusZ || Math.Abs(curZ) > 0.001)
+                AddCmd(commands, "G0 Z0", baseLayer);
         }
 
         return new SvgImportResult(layerList, commands, finalW, finalH);

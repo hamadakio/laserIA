@@ -16,6 +16,12 @@ public static class CutAroundGenerator
 
         config.ValidateAndClamp();
         var (innerRaw, outerRaw) = BuildCategorizedPolygons(doc, bounds, config);
+        if (config.KerfMm > 0.001)
+        {
+            double halfKerf = config.KerfMm * 0.5;
+            outerRaw = VectorPathOptimizer.ApplyKerfOffset(outerRaw, halfKerf);
+            innerRaw = VectorPathOptimizer.ApplyKerfOffset(innerRaw, -halfKerf);
+        }
         var innerOrdered = OrderPolygonsNearestNeighbor(innerRaw, bounds.MinX, bounds.MinY);
         double outerStartX = innerOrdered.Count > 0 ? innerOrdered[^1][0].X : bounds.MinX;
         double outerStartY = innerOrdered.Count > 0 ? innerOrdered[^1][0].Y : bounds.MinY;
@@ -30,13 +36,19 @@ public static class CutAroundGenerator
         }
 
         int sVal = (int)Math.Round((config.PowerPercent / 100.0) * Math.Max(1, maxPwm));
+        string kerfTag = config.KerfMm > 0.001 ? $" | Kerf {config.KerfMm:0.##}mm" : string.Empty;
+        string tabsTag = config.TabCount > 0 ? $" | {config.TabCount} tabs ({config.TabWidthMm:0.#}mm)" : string.Empty;
         Add(innerOrdered.Count > 0
-            ? $"; === CutAround (Corte em Volta — {innerOrdered.Count} corte(s) interno(s) + {outerOrdered.Count} peça(s) externa(s)) ==="
-            : $"; === CutAround (Corte em Volta — {outerOrdered.Count} peça(s)) ===");
+            ? $"; === CutAround (Corte em Volta — {innerOrdered.Count} corte(s) interno(s) + {outerOrdered.Count} peça(s) externa(s){kerfTag}{tabsTag}) ==="
+            : $"; === CutAround (Corte em Volta — {outerOrdered.Count} peça(s){kerfTag}{tabsTag}) ===");
         Add("G90");
         Add("G21");
         Add("M5 S0");
-        if (config.AirAssist) Add("M8");
+        if (Math.Abs(config.ZOffsetMm) > 0.001)
+            Add($"G0 Z{config.ZOffsetMm.ToString("0.###", CultureInfo.InvariantCulture)}");
+        bool airUsed = config.AirAssistLevel != LaserIA.Core.Layers.AirAssistLevel.Off;
+        if (config.AirAssistLevel == LaserIA.Core.Layers.AirAssistLevel.LowM7) Add("M7");
+        else if (config.AirAssistLevel == LaserIA.Core.Layers.AirAssistLevel.HighM8) Add("M8");
         Add($"F{config.SpeedMmMin}");
 
         for (int polyIdx = 0; polyIdx < polygons.Count; polyIdx++)
@@ -44,34 +56,43 @@ public static class CutAroundGenerator
             var poly = polygons[polyIdx];
             if (poly.Count < 3) continue;
 
-            if (polyIdx < innerOrdered.Count)
+            bool isInner = polyIdx < innerOrdered.Count;
+            if (isInner)
                 Add($"; --- Corte Interno {polyIdx + 1}/{innerOrdered.Count} ---");
             else if (outerOrdered.Count > 1 || innerOrdered.Count > 0)
                 Add($"; --- Peça Externa {polyIdx - innerOrdered.Count + 1}/{outerOrdered.Count} ---");
 
-            double curZ = 0.0;
+            var procOpts = new VectorPathOptimizer.CutProcessOptions(
+                TabCount: config.TabCount,
+                TabWidthMm: config.TabWidthMm,
+                LeadInMm: config.LeadInMm,
+                LeadOutMm: config.LeadOutMm,
+                OvercutMm: config.OvercutMm,
+                PerforationCutMm: config.PerforationCutMm,
+                PerforationGapMm: config.PerforationGapMm,
+                IsInnerContour: isInner);
+
+            double curZ = config.ZOffsetMm;
             for (int pass = 1; pass <= config.Passes; pass++)
             {
                 if (pass > 1 && config.ZStepMm > 0)
                 {
                     curZ -= config.ZStepMm;
-                    Add($"G0 Z{curZ.ToString("0.###", CultureInfo.InvariantCulture)}");
+                    if (config.ManualFocusZStep)
+                        Add($"; @MANUAL_Z_STEP delta=-{config.ZStepMm.ToString("0.###", CultureInfo.InvariantCulture)} pass={pass}/{config.Passes}");
+                    else
+                        Add($"G0 Z{curZ.ToString("0.###", CultureInfo.InvariantCulture)}");
                 }
 
-                var p0 = poly[0];
-                Add($"G0 X{p0.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{p0.Y.ToString("0.###", CultureInfo.InvariantCulture)} S0");
-                Add($"{config.LaserMode} S{sVal}");
-                for (int i = 1; i < poly.Count; i++)
-                    Add($"G1 X{poly[i].X.ToString("0.###", CultureInfo.InvariantCulture)} Y{poly[i].Y.ToString("0.###", CultureInfo.InvariantCulture)}");
-                Add($"G1 X{p0.X.ToString("0.###", CultureInfo.InvariantCulture)} Y{p0.Y.ToString("0.###", CultureInfo.InvariantCulture)}");
-                Add("M5 S0");
+                VectorPathOptimizer.EmitClosedLoopAdvanced(Add, poly, sVal, config.LaserMode, procOpts);
             }
 
-            if (config.ZStepMm > 0 && curZ < 0 && polyIdx < polygons.Count - 1)
-                Add("G0 Z0");
+            if (config.ZStepMm > 0 && !config.ManualFocusZStep && Math.Abs(curZ - config.ZOffsetMm) > 0.001 && polyIdx < polygons.Count - 1)
+                Add($"G0 Z{config.ZOffsetMm.ToString("0.###", CultureInfo.InvariantCulture)}");
         }
 
-        if (config.AirAssist) Add("M9");
+        if (Math.Abs(config.ZOffsetMm) > 0.001) Add("G0 Z0");
+        if (airUsed) Add("M9");
         doc.SetCutAround(config, commands, polygons.Select(p => (IReadOnlyList<(double X, double Y)>)p).ToList(), maxPwm, innerOrdered.Count);
     }
 

@@ -1,6 +1,3 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-
 namespace LaserIA.Cam.Raster;
 
 public enum DitheringAlgorithm
@@ -24,7 +21,7 @@ public static class DitheringEngine
         { 15,  7, 13,  5 }
     };
 
-    public static bool[,] Apply(Image<L8> grayImage, DitheringAlgorithm algorithm)
+    public static bool[,] Apply(GrayscaleImage grayImage, DitheringAlgorithm algorithm)
     {
         int w = grayImage.Width;
         int h = grayImage.Height;
@@ -32,31 +29,21 @@ public static class DitheringEngine
 
         if (algorithm == DitheringAlgorithm.Bayer4x4)
         {
-            grayImage.ProcessPixelRows(accessor =>
+            for (int y = 0; y < h; y++)
             {
-                for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
                 {
-                    var row = accessor.GetRowSpan(y);
-                    for (int x = 0; x < w; x++)
-                    {
-                        double threshold = ((Bayer4[y & 3, x & 3] + 0.5) / 16.0) * 255.0;
-                        result[y, x] = row[x].PackedValue < threshold;
-                    }
+                    double threshold = ((Bayer4[y & 3, x & 3] + 0.5) / 16.0) * 255.0;
+                    result[y, x] = grayImage[x, y] < threshold;
                 }
-            });
+            }
             return result;
         }
 
         var buf = new float[h, w];
-        grayImage.ProcessPixelRows(accessor =>
-        {
-            for (int y = 0; y < h; y++)
-            {
-                var row = accessor.GetRowSpan(y);
-                for (int x = 0; x < w; x++)
-                    buf[y, x] = row[x].PackedValue;
-            }
-        });
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                buf[y, x] = grayImage[x, y];
 
         var (kernel, divisor) = GetErrorKernel(algorithm);
 

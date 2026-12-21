@@ -60,11 +60,22 @@ public sealed class CutAroundConfig
     public string LaserMode { get; set; } = "M3";
     public double ZStepMm { get; set; } = 0.0;
     public bool AirAssist { get; set; } = true;
+    public Layers.AirAssistLevel AirAssistLevel { get; set; } = Layers.AirAssistLevel.HighM8;
     public bool SeparateParts { get; set; } = true;
     public double PartMergeGapMm { get; set; } = 0.0;
     public bool IncludeInnerCuts { get; set; } = false;
     /// <summary>0 = Auto scale-adaptive threshold based on job dimensions; positive values override explicitly.</summary>
     public double MinInnerCutAreaMm2 { get; set; } = 0.0;
+    public double KerfMm { get; set; } = 0.0;
+    public int TabCount { get; set; } = 0;
+    public double TabWidthMm { get; set; } = 2.0;
+    public double LeadInMm { get; set; } = 0.0;
+    public double LeadOutMm { get; set; } = 0.0;
+    public double OvercutMm { get; set; } = 0.0;
+    public double PerforationCutMm { get; set; } = 0.0;
+    public double PerforationGapMm { get; set; } = 0.0;
+    public double ZOffsetMm { get; set; } = 0.0;
+    public bool ManualFocusZStep { get; set; } = false;
     public List<ManualInnerCut> ManualInnerCuts { get; set; } = new();
 
     public CutAroundConfig Clone() => new()
@@ -79,10 +90,21 @@ public sealed class CutAroundConfig
         LaserMode = LaserMode,
         ZStepMm = ZStepMm,
         AirAssist = AirAssist,
+        AirAssistLevel = AirAssistLevel,
         SeparateParts = SeparateParts,
         PartMergeGapMm = PartMergeGapMm,
         IncludeInnerCuts = IncludeInnerCuts,
         MinInnerCutAreaMm2 = MinInnerCutAreaMm2,
+        KerfMm = KerfMm,
+        TabCount = TabCount,
+        TabWidthMm = TabWidthMm,
+        LeadInMm = LeadInMm,
+        LeadOutMm = LeadOutMm,
+        OvercutMm = OvercutMm,
+        PerforationCutMm = PerforationCutMm,
+        PerforationGapMm = PerforationGapMm,
+        ZOffsetMm = ZOffsetMm,
+        ManualFocusZStep = ManualFocusZStep,
         ManualInnerCuts = ManualInnerCuts?.Select(c => c.Clone()).ToList() ?? new()
     };
 
@@ -102,6 +124,21 @@ public sealed class CutAroundConfig
         PartMergeGapMm = Math.Clamp(PartMergeGapMm, 0, 20);
         if (double.IsNaN(MinInnerCutAreaMm2) || double.IsInfinity(MinInnerCutAreaMm2)) MinInnerCutAreaMm2 = 0.0;
         MinInnerCutAreaMm2 = Math.Clamp(MinInnerCutAreaMm2, 0.0, 5000.0);
+        KerfMm = double.IsFinite(KerfMm) ? Math.Clamp(KerfMm, 0.0, 2.0) : 0.0;
+        TabCount = Math.Clamp(TabCount, 0, 24);
+        TabWidthMm = double.IsFinite(TabWidthMm) ? Math.Clamp(TabWidthMm, 0.5, 15.0) : 2.0;
+        LeadInMm = double.IsFinite(LeadInMm) ? Math.Clamp(LeadInMm, 0.0, 5.0) : 0.0;
+        LeadOutMm = double.IsFinite(LeadOutMm) ? Math.Clamp(LeadOutMm, 0.0, 5.0) : 0.0;
+        OvercutMm = double.IsFinite(OvercutMm) ? Math.Clamp(OvercutMm, 0.0, 3.0) : 0.0;
+        PerforationCutMm = double.IsFinite(PerforationCutMm) ? Math.Clamp(PerforationCutMm, 0.0, 20.0) : 0.0;
+        PerforationGapMm = double.IsFinite(PerforationGapMm) ? Math.Clamp(PerforationGapMm, 0.0, 20.0) : 0.0;
+        ZOffsetMm = double.IsFinite(ZOffsetMm) ? Math.Clamp(ZOffsetMm, -10.0, 10.0) : 0.0;
+        if (!Enum.IsDefined(typeof(Layers.AirAssistLevel), AirAssistLevel))
+            AirAssistLevel = AirAssist ? Layers.AirAssistLevel.HighM8 : Layers.AirAssistLevel.Off;
+        if (!AirAssist && AirAssistLevel == Layers.AirAssistLevel.HighM8)
+            AirAssistLevel = Layers.AirAssistLevel.Off;
+        else if (AirAssist && AirAssistLevel == Layers.AirAssistLevel.Off)
+            AirAssistLevel = Layers.AirAssistLevel.HighM8;
 
         ManualInnerCuts ??= new();
         for (int i = 0; i < ManualInnerCuts.Count; i++)
@@ -250,6 +287,21 @@ public sealed class GCodeDocument
     }
 
     public string ExportGCodeText() => string.Join(Environment.NewLine, _combinedCommands.Select(c => c.RawLine));
+
+    public string ExportGCodeText(bool includeReturnToOrigin, double returnX = 0.0, double returnY = 0.0)
+    {
+        var baseText = ExportGCodeText();
+        if (!includeReturnToOrigin || _combinedCommands.Count == 0)
+            return baseText;
+
+        var returnLines = string.Join(
+            Environment.NewLine,
+            "; --- Retorno automático à origem ---",
+            "M5 S0",
+            "G90",
+            string.Format(CultureInfo.InvariantCulture, "G0 X{0:0.###} Y{1:0.###}", returnX, returnY));
+        return string.IsNullOrEmpty(baseText) ? returnLines : $"{baseText}{Environment.NewLine}{returnLines}";
+    }
 
     public void Translate(double dx, double dy, int maxPwm = 1000)
     {

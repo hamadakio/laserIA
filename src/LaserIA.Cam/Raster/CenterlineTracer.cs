@@ -1,27 +1,17 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-
 namespace LaserIA.Cam.Raster;
 
 public static class CenterlineTracer
 {
-    public static List<List<(double X, double Y)>> TraceCenterlines(Image<L8> gray, int threshold = 128)
+    public static List<List<(double X, double Y)>> TraceCenterlines(GrayscaleImage gray, int threshold = 128)
     {
         int w = gray.Width;
         int h = gray.Height;
         var img = new bool[h, w];
 
-        gray.ProcessPixelRows(accessor =>
-        {
-            for (int y = 0; y < h; y++)
-            {
-                var row = accessor.GetRowSpan(y);
-                for (int x = 0; x < w; x++)
-                    img[y, x] = row[x].PackedValue < threshold;
-            }
-        });
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                img[y, x] = gray[x, y] < threshold;
 
-        // Zhang-Suen morphological thinning
         bool changed;
         int iter = 0;
         do
@@ -65,7 +55,6 @@ public static class CenterlineTracer
             iter++;
         } while (changed && iter < 80);
 
-        // Extract connected polylines from skeleton pixels
         var visited = new bool[h, w];
         var chains = new List<List<(double X, double Y)>>();
         int[] dx8 = { 1, 1, 0, -1, -1, -1, 0, 1 };

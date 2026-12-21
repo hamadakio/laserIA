@@ -24,17 +24,22 @@ public sealed record WorkspaceSnapshotInfo(
     TimeSpan EstimatedDuration,
     CutAroundConfig CutAround,
     bool CameraHasFrame,
-    bool CameraIsCalibrated);
+    bool CameraIsCalibrated,
+    JigPreset? ActiveJig = null);
 
 public interface IWorkspaceContext
 {
     AppSettings Settings { get; }
     MachineController Machine { get; }
     GCodeDocument Document { get; }
+    JigPreset? ActiveJig { get; }
 
     WorkspaceSnapshotInfo GetSnapshotInfo();
     byte[]? GetActiveImageBytes();
     byte[]? GetLatestCameraBedJpeg();
+
+    void SetActiveJig(JigPreset? jig);
+    void SaveSettings();
 
     void ApplyPhotoOptionsAndRefresh(PhotoStudioOptions opts);
     RasterBuildResult BuildImageEngraving(RasterJobRequest req, bool preserveCutAround = true);

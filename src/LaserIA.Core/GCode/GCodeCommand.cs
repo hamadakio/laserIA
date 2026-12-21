@@ -58,6 +58,7 @@ public sealed class GCodeCommand
     public double? X { get; init; }
     public double? Y { get; init; }
     public double? Z { get; init; }
+    public double? A { get; init; }
     public double? I { get; init; }
     public double? J { get; init; }
     public double? F { get; init; }
@@ -67,7 +68,7 @@ public sealed class GCodeCommand
     public string ColorHex { get; set; } = "#38BDF8";
     public GCodeStepKind StepKind { get; set; } = GCodeStepKind.Engraving;
 
-    public bool IsMovement => G is 0 or 1 or 2 or 3 || X.HasValue || Y.HasValue || Z.HasValue;
+    public bool IsMovement => G is 0 or 1 or 2 or 3 || X.HasValue || Y.HasValue || Z.HasValue || A.HasValue;
     public bool IsArc => G is 2 or 3;
     public bool IsEmpty => string.IsNullOrWhiteSpace(CleanLine);
 
@@ -85,6 +86,7 @@ public sealed class GCodeCommand
         X = X,
         Y = Y,
         Z = Z,
+        A = A,
         I = I,
         J = J,
         F = F,
@@ -117,6 +119,7 @@ public sealed class GCodeCommand
         if (x.HasValue) sb.Append('X').Append(x.Value.ToString("0.###", CultureInfo.InvariantCulture)).Append(' ');
         if (y.HasValue) sb.Append('Y').Append(y.Value.ToString("0.###", CultureInfo.InvariantCulture)).Append(' ');
         if (z.HasValue) sb.Append('Z').Append(z.Value.ToString("0.###", CultureInfo.InvariantCulture)).Append(' ');
+        if (A.HasValue) sb.Append('A').Append(A.Value.ToString("0.###", CultureInfo.InvariantCulture)).Append(' ');
         if (i.HasValue) sb.Append('I').Append(i.Value.ToString("0.###", CultureInfo.InvariantCulture)).Append(' ');
         if (j.HasValue) sb.Append('J').Append(j.Value.ToString("0.###", CultureInfo.InvariantCulture)).Append(' ');
         if (F.HasValue) sb.Append('F').Append(F.Value.ToString("0.##", CultureInfo.InvariantCulture)).Append(' ');

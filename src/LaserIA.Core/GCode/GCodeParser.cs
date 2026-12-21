@@ -79,7 +79,7 @@ public static class GCodeParser
         }
 
         int? g = null, m = null;
-        double? x = null, y = null, z = null, i = null, j = null, f = null, s = null;
+        double? x = null, y = null, z = null, a = null, i = null, j = null, f = null, s = null;
 
         int pos = 0;
         while (pos < codePart.Length)
@@ -109,6 +109,7 @@ public static class GCodeParser
                 case 'X': x = val; break;
                 case 'Y': y = val; break;
                 case 'Z': z = val; break;
+                case 'A': a = val; break;
                 case 'I': i = val; break;
                 case 'J': j = val; break;
                 case 'F': f = val; break;
@@ -123,6 +124,7 @@ public static class GCodeParser
             X = x,
             Y = y,
             Z = z,
+            A = a,
             I = i,
             J = j,
             F = f,

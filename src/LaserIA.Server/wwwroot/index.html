@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LaserIA — Estúdio Laser AI-First</title>
-  <link rel="stylesheet" href="/css/studio.css?v=20261218e" />
+  <link rel="stylesheet" href="/css/studio.css?v=20261221e" />
 </head>
 <body>
   <div class="app-shell">
@@ -32,9 +32,12 @@
 
       <div class="topbar-actions">
         <button class="btn btn-emerald" id="btnOpenConnectModal" title="Conectar / Desconectar Máquina Laser (USB, Wi-Fi ou Emulador)">🔌 Conectar Laser</button>
+        <button class="btn btn-ghost" id="btnOpenProStudioModal" title="Pro Studio: Rotativo Pro, Acabamento CAM, Geradores Estruturais, Slicer 3D, Visão/Sentinela e Manutenção">⚡ Pro Studio</button>
+        <button class="btn btn-ghost" id="btnWorkbenchVoice" title="Modo Bancada Contínuo por Voz PT-BR (Mãos Livres)">🎙 Bancada Voz</button>
         <button class="btn btn-ghost" id="btnQuickEmulator" title="Conexão rápida ao Emulador GRBL Virtual">🧪 Emulador</button>
+        <button class="btn btn-ghost" id="btnOpenMonitorModal" title="Monitorar progresso, tempo restante e linha atual no celular">📱 Monitor</button>
         <button class="btn btn-ghost" id="btnOpenCameraModal" title="Conectar Câmera do Celular via QR Code">📷 Câmera QR</button>
-        <button class="btn btn-ghost" id="btnOpenSettingsModal" title="Configurar Gemini API e Máquina">⚙ API & Máquina</button>
+        <button class="btn btn-ghost" id="btnOpenSettingsModal" title="Configurar IA, Modelos Locais, Pré-Configuração e Máquina">⚙ API & Máquina</button>
         <button class="btn btn-danger" id="btnEmergencyStop" title="PARADA DE EMERGÊNCIA (ESC)">🛑 STOP</button>
       </div>
     </header>
@@ -69,6 +72,7 @@
             <button class="btn btn-xs active" id="btnMode2D">2D Mesa</button>
             <button class="btn btn-xs" id="btnMode3D">3D WebGL</button>
             <label class="toggle-chip"><input type="checkbox" id="chkShowCameraOverlay" checked /> Overlay Câmera</label>
+            <label class="toggle-chip"><input type="checkbox" id="chkShowJigOverlay" checked /> Overlay Gabarito</label>
             <label class="toggle-chip"><input type="checkbox" id="chkShowTravels" /> Movimentos G0</label>
           </div>
           <div class="job-meta mono" id="jobMetaLabel">Mesa vazia — arraste foto, SVG, DXF ou G-code, ou peça à IA →</div>
@@ -168,7 +172,8 @@
           <button class="btn btn-xs btn-amber" id="btnQuickFraming" title="Mostrar área (segue círculo/contorno se ativo, ou caixa)">⬚ Framing</button>
           <button class="btn btn-xs btn-ghost" id="btnContourFraming" title="Framing seguindo o contorno exato da imagem/corte">◯ Contorno</button>
           <button class="btn btn-xs btn-emerald" id="btnQuickStart" title="Iniciar Gravação/Corte">▶ Iniciar</button>
-          <button class="btn btn-xs btn-ghost" id="btnExportGCode" title="Baixar G-code .nc">💾 Exportar</button>
+          <button class="btn btn-xs btn-ghost" id="btnSaveProject" title="Salvar projeto completo (.laseria)">💾 Projeto</button>
+          <button class="btn btn-xs btn-ghost" id="btnExportGCode" title="Baixar G-code .nc">⬇ .nc</button>
         </div>
       </main>
 
@@ -269,7 +274,7 @@
             <label class="composer-pill" title="Enviar Imagem / SVG / DXF / G-code">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
               <span>Arquivo</span>
-              <input type="file" id="fileUploadInput" hidden accept="image/*,.svg,.dxf,.nc,.gcode,.gc,.tap" />
+              <input type="file" id="fileUploadInput" hidden accept="image/*,.svg,.dxf,.nc,.gcode,.gc,.tap,.laseria" />
             </label>
             <label class="composer-pill pill-toggle" title="Anexar foto atual da câmera da mesa junto com a mensagem">
               <input type="checkbox" id="chkAttachCamera" />
@@ -294,91 +299,296 @@
     </div>
   </div>
 
-  <!-- MODAL: API & MACHINE SETTINGS -->
+  <!-- MODAL: API & MACHINE SETTINGS (4 TABS) -->
   <div class="modal hidden" id="settingsModal">
-    <div class="modal-card">
+    <div class="modal-card modal-wide">
       <div class="modal-header">
-        <h3>⚙ Configurações Gemini API & Máquina</h3>
+        <h3>⚙ Configurações — IA, Pré-Configuração, Máquina & Alertas</h3>
         <button class="btn btn-xs btn-ghost" data-close-modal="settingsModal">✕</button>
       </div>
+      <div class="modal-tabs" role="tablist">
+        <button type="button" class="modal-tab active" data-stab="ai">🤖 IA & Modelos</button>
+        <button type="button" class="modal-tab" data-stab="guide">📘 Pré-Configuração IA</button>
+        <button type="button" class="modal-tab" data-stab="machine">⚡ Máquina & Pós-Trabalho</button>
+        <button type="button" class="modal-tab" data-stab="monitor">📱 Monitor & Alertas</button>
+      </div>
       <div class="modal-body form-grid">
-        <div class="section-label">Google Gemini API</div>
-        <label>Chave de API (armazenada com criptografia DPAPI):
-          <div class="inline-row">
-            <input type="password" id="setGeminiKey" placeholder="AIza..." />
-            <button class="btn btn-xs btn-ghost" id="btnTestGeminiKey">Testar Chave</button>
+        <!-- TAB 1: AI & LOCAL MODELS -->
+        <div class="settings-tab-pane" data-spane="ai">
+          <label>Provedor de IA:
+            <select id="setAiProvider">
+              <option value="0">Google Gemini (Nuvem — visão e áudio nativos)</option>
+              <option value="1">Ollama (Local — gratuito e offline)</option>
+              <option value="2">OpenAI-Compatível (LM Studio / llama.cpp / vLLM / Groq)</option>
+            </select>
+          </label>
+
+          <div id="setGeminiSection" class="form-card">
+            <h4>Google Gemini API</h4>
+            <label>Chave de API (armazenada com criptografia DPAPI):
+              <div class="inline-row">
+                <input type="password" id="setGeminiKey" placeholder="AIza..." />
+                <button type="button" class="btn btn-xs btn-ghost" id="btnTestGeminiKey">Testar Chave</button>
+              </div>
+            </label>
+            <label>Modelo Gemini:
+              <div class="inline-row">
+                <select id="setGeminiModel"></select>
+                <button type="button" class="btn btn-xs btn-ghost" id="btnRefreshModels">↻ Listar</button>
+              </div>
+            </label>
+            <label>Nível de raciocínio (padrão):
+              <select id="setThinkingLevel">
+                <option value="0">Desligado / Mínimo (mais econômico)</option>
+                <option value="1">Baixo (rápido e barato)</option>
+                <option value="2">Médio (equilibrado)</option>
+                <option value="3">Alto (raciocínio máximo)</option>
+              </select>
+            </label>
           </div>
+
+          <div id="setLocalSection" class="form-card hidden">
+            <div class="inline-row" style="justify-content:space-between;flex-wrap:wrap">
+              <h4>Modelo Local / Menor</h4>
+              <div class="inline-row">
+                <button type="button" class="btn btn-xs btn-ghost" id="btnPresetOllama">Ollama :11434</button>
+                <button type="button" class="btn btn-xs btn-ghost" id="btnPresetLmStudio">LM Studio :1234</button>
+              </div>
+            </div>
+            <div class="two-col">
+              <label>URL do Servidor Local:
+                <input type="text" id="setLocalEndpoint" placeholder="http://127.0.0.1:11434" />
+              </label>
+              <label>API Key (opcional):
+                <input type="password" id="setLocalApiKey" placeholder="Opcional (LM Studio/Groq)" />
+              </label>
+            </div>
+            <label>Modelo Local (selecione ou digite o nome exato):
+              <div class="inline-row">
+                <select id="setLocalModelSelect" style="flex:1"></select>
+                <input type="text" id="setLocalModelInput" placeholder="Ex: qwen2.5:7b" style="flex:1" />
+                <button type="button" class="btn btn-xs btn-ghost" id="btnRefreshLocalModels">↻ Listar</button>
+                <button type="button" class="btn btn-xs btn-ghost" id="btnTestLocalModel">Testar</button>
+              </div>
+            </label>
+            <div class="two-col">
+              <label>Contexto (num_ctx):
+                <select id="setLocalContext">
+                  <option value="4096">4096 (modelos bem pequenos 1B-3B)</option>
+                  <option value="8192">8192 (recomendado 7B-8B)</option>
+                  <option value="16384">16384 (modelos 14B+)</option>
+                  <option value="32768">32768 (longo)</option>
+                </select>
+              </label>
+              <div style="display:flex;flex-direction:column;justify-content:center;gap:6px">
+                <label class="inline-check"><input type="checkbox" id="setLocalTools" checked /> Suporta ferramentas (Tools)</label>
+                <label class="inline-check"><input type="checkbox" id="setLocalVision" /> Suporta visão (imagens)</label>
+              </div>
+            </div>
+            <small class="muted">Dica: modelos menores como <b>qwen2.5:3b/7b</b> ou <b>llama3.2:3b</b> funcionam melhor com o perfil <b>Compacto</b> na aba Pré-Configuração IA. Se o modelo não suportar tools nativas, o LaserIA usa fallback JSON automático.</small>
+          </div>
+
           <small id="testKeyResult" class="muted"></small>
-        </label>
-        <label>Modelo Gemini:
-          <div class="inline-row">
-            <select id="setGeminiModel"></select>
-            <button class="btn btn-xs btn-ghost" id="btnRefreshModels">↻ Listar</button>
+
+          <label class="inline-check">
+            <input type="checkbox" id="setDualOrch" /> Orquestração Dual (modelo forte para pensar + econômico para executar)
+          </label>
+          <div class="two-col" id="setDualGrid">
+            <label>Modelo Pensador (Plano):
+              <select id="setPlannerModel"></select>
+            </label>
+            <label>Nível Pensador:
+              <select id="setPlannerThinking">
+                <option value="1">Baixo</option>
+                <option value="2">Médio</option>
+                <option value="3">Alto</option>
+              </select>
+            </label>
+            <label>Modelo Executor (Ações):
+              <select id="setExecutorModel"></select>
+            </label>
+            <label>Nível Executor:
+              <select id="setExecutorThinking">
+                <option value="0">Desligado / Mínimo</option>
+                <option value="1">Baixo</option>
+                <option value="2">Médio</option>
+              </select>
+            </label>
           </div>
-        </label>
-        <label>Nível de raciocínio (padrão):
-          <select id="setThinkingLevel">
-            <option value="0">Desligado / Mínimo (mais econômico)</option>
-            <option value="1">Baixo (rápido e barato)</option>
-            <option value="2">Médio (equilibrado)</option>
-            <option value="3">Alto (raciocínio máximo)</option>
-          </select>
-        </label>
-        <label class="inline-check">
-          <input type="checkbox" id="setDualOrch" /> Orquestração Dual (modelo forte para pensar + econômico para executar)
-        </label>
-        <div class="two-col" id="setDualGrid">
-          <label>Modelo Pensador (Plano):
-            <select id="setPlannerModel"></select>
-          </label>
-          <label>Nível Pensador:
-            <select id="setPlannerThinking">
-              <option value="1">Baixo</option>
-              <option value="2">Médio</option>
-              <option value="3">Alto</option>
-            </select>
-          </label>
-          <label>Modelo Executor (Ações):
-            <select id="setExecutorModel"></select>
-          </label>
-          <label>Nível Executor:
-            <select id="setExecutorThinking">
-              <option value="0">Desligado / Mínimo</option>
-              <option value="1">Baixo</option>
-              <option value="2">Médio</option>
-            </select>
-          </label>
         </div>
 
-        <div class="section-label">Perfil do Laser e Mesa</div>
-        <div class="two-col">
-          <label>Nome da Máquina: <input type="text" id="setMachineName" /></label>
-          <label>Tipo de Laser:
-            <select id="setLaserType">
-              <option value="0">Diodo</option>
-              <option value="1">CO2</option>
-              <option value="2">Fibra</option>
-              <option value="3">Infravermelho</option>
-            </select>
-          </label>
-          <label>Potência Óptica (W): <input type="number" step="0.5" id="setOpticalWatts" /></label>
-          <label>Firmware:
-            <select id="setFirmware">
-              <option value="0">GRBL / grblHAL / FluidNC</option>
-              <option value="1">Marlin</option>
-              <option value="2">Smoothieware</option>
-              <option value="3">VigoWork</option>
-            </select>
-          </label>
-          <label>Largura Mesa X (mm): <input type="number" id="setBedWidth" /></label>
-          <label>Altura Mesa Y (mm): <input type="number" id="setBedHeight" /></label>
-          <label>MaxPWM (S máximo): <input type="number" id="setMaxPwm" /></label>
-          <label>Velocidade Máx (mm/min): <input type="number" id="setMaxSpeed" /></label>
+        <!-- TAB 2: PROGRAM GUIDE PRE-CONFIGURATION -->
+        <div class="settings-tab-pane hidden" data-spane="guide">
+          <div class="form-card">
+            <h4>Manual de Funcionamento enviado para a IA</h4>
+            <label class="inline-check">
+              <input type="checkbox" id="setIncludeGuide" checked /> Enviar pré-configuração explicando como o LaserIA funciona
+            </label>
+            <div class="two-col">
+              <label>Perfil do Guia:
+                <select id="setGuideProfile">
+                  <option value="Complete">Completo (Gemini / modelos grandes)</option>
+                  <option value="Compact">Compacto (ideal para modelos locais 1B–8B)</option>
+                  <option value="Custom">Personalizado (apenas suas instruções + tools)</option>
+                </select>
+              </label>
+              <div style="display:flex;align-items:flex-end;padding-bottom:6px">
+                <label class="inline-check">
+                  <input type="checkbox" id="setAutoManifest" checked /> Listar ferramentas e configs automaticamente
+                </label>
+              </div>
+            </div>
+            <label>Instruções Extras da Sua Oficina (opcional):
+              <textarea id="setCustomInstructions" rows="3" placeholder="Ex: Minha oficina trabalha principalmente com MDF 3mm e compensado. Sempre prefira começar com Air Assist ligado e confirme antes de gravar acima de 80%."></textarea>
+            </label>
+          </div>
+          <div class="form-card">
+            <div class="inline-row" style="justify-content:space-between">
+              <h4>Pré-visualização do Prompt de Sistema</h4>
+              <div class="inline-row">
+                <span class="mono muted" id="guideTokenBadge" style="font-size:11px">~0 tok</span>
+                <button type="button" class="btn btn-xs btn-ghost" id="btnRefreshGuidePreview">↻ Atualizar Prévia</button>
+              </div>
+            </div>
+            <pre class="guide-preview mono" id="guidePreviewBox">Clique em "Atualizar Prévia" para visualizar exatamente o que o modelo recebe sobre o LaserIA.</pre>
+          </div>
         </div>
-        <label class="inline-check"><input type="checkbox" id="setAirAssist" /> Máquina possui Air Assist (M8/M9)</label>
+
+        <!-- TAB 3: MACHINE & POST-JOB -->
+        <div class="settings-tab-pane hidden" data-spane="machine">
+          <div class="form-card">
+            <h4>Perfil do Laser e Mesa</h4>
+            <div class="two-col">
+              <label>Nome da Máquina: <input type="text" id="setMachineName" /></label>
+              <label>Tipo de Laser:
+                <select id="setLaserType">
+                  <option value="0">Diodo</option>
+                  <option value="1">CO2</option>
+                  <option value="2">Fibra</option>
+                  <option value="3">Infravermelho</option>
+                </select>
+              </label>
+              <label>Potência Óptica (W): <input type="number" step="0.5" id="setOpticalWatts" /></label>
+              <label>Firmware:
+                <select id="setFirmware">
+                  <option value="0">GRBL / grblHAL / FluidNC</option>
+                  <option value="1">Marlin</option>
+                  <option value="2">Smoothieware</option>
+                  <option value="3">VigoWork</option>
+                </select>
+              </label>
+              <label>Largura Mesa X (mm): <input type="number" id="setBedWidth" /></label>
+              <label>Altura Mesa Y (mm): <input type="number" id="setBedHeight" /></label>
+              <label>MaxPWM (S máximo): <input type="number" id="setMaxPwm" /></label>
+              <label>Velocidade Máx (mm/min): <input type="number" id="setMaxSpeed" /></label>
+            </div>
+            <label class="inline-check"><input type="checkbox" id="setAirAssist" /> Máquina possui Air Assist (M8/M9)</label>
+          </div>
+
+          <div class="form-card">
+            <h4>Pós-Trabalho (Ao Finalizar Gravação/Corte)</h4>
+            <label class="inline-check">
+              <input type="checkbox" id="setReturnOrigin" checked /> Ao finalizar, desligar laser e retornar automaticamente para a posição (0,0)
+            </label>
+            <div class="two-col">
+              <label>Posição X de retorno (mm): <input type="number" step="0.5" min="0" id="setReturnX" value="0" /></label>
+              <label>Posição Y de retorno (mm): <input type="number" step="0.5" min="0" id="setReturnY" value="0" /></label>
+            </div>
+            <small class="muted">Também adicionado ao final dos arquivos G-code exportados (.nc). Em parada de emergência ou cancelamento, o laser para imediatamente no lugar por segurança.</small>
+          </div>
+
+          <div class="form-card">
+            <h4>Custos & Orçamento (Estimativa por Trabalho)</h4>
+            <div class="two-col">
+              <label>Moeda: <input type="text" id="setCurrency" maxlength="6" value="R$" /></label>
+              <label>Energia (por kWh): <input type="number" step="0.05" min="0" id="setElecKwh" value="0.95" /></label>
+              <label>Consumo máquina (W): <input type="number" step="5" min="5" id="setPowerDrawW" value="120" /></label>
+              <label>Material (por m²): <input type="number" step="1" min="0" id="setMatM2" value="45" /></label>
+              <label style="grid-column:1 / -1">Custo hora/máquina (opc.): <input type="number" step="1" min="0" id="setHourlyRate" value="0" /></label>
+            </div>
+            <small class="muted">Usado na barra do trabalho, no Monitor Mobile e na ferramenta <code>simulate_job_summary</code> da IA.</small>
+          </div>
+        </div>
+
+        <!-- TAB 4: MOBILE MONITOR & PUSH ALERTS -->
+        <div class="settings-tab-pane hidden" data-spane="monitor">
+          <div class="form-card">
+            <h4>Acompanhamento no Celular (Rede Local)</h4>
+            <p class="muted" style="margin:0;font-size:12px">Acesse o monitor ao vivo pelo celular na mesma Wi-Fi para ver %, tempo restante, linha G-code atual, pausar/parar e receber alerta sonoro + vibração ao concluir.</p>
+            <div class="inline-row">
+              <button type="button" class="btn btn-xs btn-primary" id="btnOpenMonitorFromSettings">📱 Abrir QR Code do Monitor</button>
+              <a href="/monitor.html" target="_blank" class="btn btn-xs btn-ghost" style="text-decoration:none">↗ Abrir Monitor neste navegador</a>
+            </div>
+          </div>
+          <div class="form-card">
+            <h4>Notificações Push Externas (Opcional — tela bloqueada)</h4>
+            <label class="inline-check">
+              <input type="checkbox" id="setNotifEnabled" /> Enviar alertas push externos para o celular
+            </label>
+            <div class="two-col">
+              <label>Serviço:
+                <select id="setNotifProvider">
+                  <option value="Ntfy">ntfy.sh (grátis, sem conta)</option>
+                  <option value="Telegram">Telegram Bot</option>
+                  <option value="Webhook">Webhook (Discord / Home Assistant)</option>
+                  <option value="None">Desativado</option>
+                </select>
+              </label>
+              <label>Aviso de progresso:
+                <select id="setNotifMilestone">
+                  <option value="0">Apenas ao concluir / erro</option>
+                  <option value="50">Ao chegar em 50% e ao concluir</option>
+                  <option value="25">A cada 25% e ao concluir</option>
+                </select>
+              </label>
+            </div>
+            <div id="notifNtfyGroup" class="two-col">
+              <label>Servidor ntfy: <input type="text" id="setNtfyUrl" placeholder="https://ntfy.sh" /></label>
+              <label>Tópico ntfy: <input type="text" id="setNtfyTopic" placeholder="meu-laser-oficina" /></label>
+            </div>
+            <div id="notifTelegramGroup" class="two-col hidden">
+              <label>Bot Token Telegram: <input type="password" id="setTgToken" placeholder="123456:ABC..." /></label>
+              <label>Chat ID Telegram: <input type="text" id="setTgChatId" placeholder="123456789" /></label>
+            </div>
+            <div id="notifWebhookGroup" class="hidden">
+              <label>URL do Webhook: <input type="text" id="setWebhookUrl" placeholder="https://discord.com/api/webhooks/..." /></label>
+            </div>
+            <div class="inline-row" style="justify-content:space-between;flex-wrap:wrap">
+              <div class="inline-row">
+                <label class="inline-check"><input type="checkbox" id="setNotifComplete" checked /> Ao concluir</label>
+                <label class="inline-check"><input type="checkbox" id="setNotifAlarm" checked /> Em alarme/erro</label>
+              </div>
+              <button type="button" class="btn btn-xs btn-ghost" id="btnTestNotification">🔔 Enviar Teste</button>
+            </div>
+            <small id="notifTestResult" class="muted"></small>
+            <label style="margin-top:6px">PIN de proteção para controles remotos no celular (opcional):
+              <input type="password" id="setRemotePin" maxlength="16" placeholder="Deixe vazio para sem PIN (ex: 1234)" />
+            </label>
+          </div>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-primary" id="btnSaveSettings">Salvar Configurações</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: MOBILE MONITOR QR -->
+  <div class="modal hidden" id="monitorModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>📱 Monitor ao Vivo no Celular (Wi-Fi)</h3>
+        <button class="btn btn-xs btn-ghost" data-close-modal="monitorModal">✕</button>
+      </div>
+      <div class="modal-body center-col">
+        <p style="margin:0">Escaneie o QR Code no celular (mesma rede Wi-Fi) para acompanhar <b>progresso, tempo restante e linha G-code atual</b> em tempo real:</p>
+        <img id="monitorQrImg" alt="QR Code Monitor" class="qr-img" />
+        <div class="mono url-box" id="monitorUrlBox">Carregando...</div>
+        <div class="inline-row">
+          <button type="button" class="btn btn-xs btn-ghost" id="btnCopyMonitorUrl">📋 Copiar Endereço</button>
+          <a id="monitorOpenLink" href="/monitor.html" target="_blank" class="btn btn-xs btn-primary" style="text-decoration:none">↗ Abrir no Navegador</a>
+        </div>
+        <small class="muted">No celular, toque em "Ativar Alertas" para liberar som, vibração e aviso quando a gravação terminar e voltar para 0,0.</small>
       </div>
     </div>
   </div>
@@ -529,6 +739,6 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js?v=20261218e"></script>
+  <script type="module" src="/js/app.js?v=20261221e"></script>
 </body>
 </html>

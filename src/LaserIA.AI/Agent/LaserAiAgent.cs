@@ -5,6 +5,8 @@ using System.Text;
 using LaserIA.AI.Gemini;
 using LaserIA.AI.Workspace;
 using LaserIA.Cam.Raster;
+using LaserIA.Cam.Vector;
+using LaserIA.Core.Jobs;
 using LaserIA.Core.Materials;
 using LaserIA.Core.Settings;
 
@@ -46,7 +48,9 @@ public sealed record AiUsageStats(
     int PlannerRequests,
     int PlannerTotalTokens,
     int ExecutorRequests,
-    int ExecutorTotalTokens);
+    int ExecutorTotalTokens,
+    string Provider = "Gemini",
+    string LastRouteUsed = "Cloud");
 
 public sealed record AgentStreamEvent(
     AgentEventType Type,
@@ -87,6 +91,27 @@ public sealed class LaserAiAgent
     private int _plannerTotalTokens;
     private int _executorRequests;
     private int _executorTotalTokens;
+    private string _lastRouteUsed = "Cloud";
+
+    public string LastRouteUsed => _lastRouteUsed;
+
+    public static bool ShouldUseLocalHybridRoute(
+        GeminiSettings settings,
+        string userText,
+        IReadOnlyCollection<GeminiMediaAttachment> media)
+    {
+        if (!settings.EnableHybridLocalCloudRouting) return false;
+        if (media != null && media.Count > 0) return false;
+        var low = (userText ?? string.Empty).Trim().ToLowerInvariant();
+        if (low.Length == 0) return false;
+
+        string[] cloudKeywords =
+        {
+            "foto", "imagem", "câmera", "camera", "rework", "retoque", "sketch", "rascunho",
+            "mockup", "curar", "médico", "medico", "defeito", "lente", "olhe", "veja", "analise a mesa"
+        };
+        return !cloudKeywords.Any(k => low.Contains(k, StringComparison.Ordinal));
+    }
 
     public PendingSafetyAction? PendingAction { get; private set; }
 
@@ -110,10 +135,11 @@ public sealed class LaserAiAgent
     public AiUsageStats GetUsageStats()
     {
         var g = _ws.Settings.Gemini;
-        var plannerModel = string.IsNullOrWhiteSpace(g.PlannerModelId) ? g.ModelId : g.PlannerModelId;
-        var executorModel = string.IsNullOrWhiteSpace(g.ExecutorModelId) ? g.ModelId : g.ExecutorModelId;
+        var activeModel = g.GetActiveModelId();
+        var plannerModel = string.IsNullOrWhiteSpace(g.PlannerModelId) ? activeModel : g.PlannerModelId;
+        var executorModel = string.IsNullOrWhiteSpace(g.ExecutorModelId) ? activeModel : g.ExecutorModelId;
         return new(
-            ModelId: g.ModelId,
+            ModelId: activeModel,
             Requests: _sessionRequests,
             SessionPromptTokens: _sessionPromptTokens,
             SessionOutputTokens: _sessionOutputTokens,
@@ -124,7 +150,7 @@ public sealed class LaserAiAgent
             LastThoughtsTokens: _lastThoughtsTokens,
             LastTotalTokens: _lastTotalTokens,
             HistoryMessageCount: _history.Count,
-            MaxHistoryMessages: MaxHistoryWindow,
+            MaxHistoryMessages: GetEffectiveHistoryWindow(),
             LastLatencyMs: Math.Round(_lastLatencyMs, 0),
             LastRequestUtc: _lastRequestUtc,
             UsageTier: ComputeUsageTier(_sessionTotalTokens),
@@ -137,20 +163,34 @@ public sealed class LaserAiAgent
             PlannerRequests: _plannerRequests,
             PlannerTotalTokens: _plannerTotalTokens,
             ExecutorRequests: _executorRequests,
-            ExecutorTotalTokens: _executorTotalTokens);
+            ExecutorTotalTokens: _executorTotalTokens,
+            Provider: g.Provider.ToString(),
+            LastRouteUsed: _lastRouteUsed);
+    }
+
+    private int GetEffectiveHistoryWindow()
+    {
+        var g = _ws.Settings.Gemini;
+        if (g.Provider != AiProviderKind.Gemini && g.LocalContextLength <= 4096)
+            return 8;
+        return MaxHistoryWindow;
     }
 
     public LaserAiAgent(
         IGeminiClient gemini,
         IWorkspaceContext ws,
         MaterialLibraryService materials,
-        SafetyGate? safety = null)
+        SafetyGate? safety = null,
+        JigLibraryService? jigs = null,
+        JobHistoryService? history = null,
+        JobRecoveryService? recovery = null,
+        LaserHourMeterService? hourMeter = null)
     {
         _gemini = gemini;
         _ws = ws;
         _materials = materials;
         _safety = safety ?? new SafetyGate();
-        _executor = new AiToolExecutor(ws, materials, _safety);
+        _executor = new AiToolExecutor(ws, materials, _safety, jigs, history, recovery, hourMeter);
     }
 
     public void ResetConversation()
@@ -241,7 +281,9 @@ public sealed class LaserAiAgent
             NotifyNewFileLoaded(snap.ActiveImageName);
         }
 
-        if (includeActiveImage && _ws.Settings.Gemini.AllowImageVision && snap.HasActiveImage)
+        bool providerAllowsVision = _ws.Settings.Gemini.Provider == AiProviderKind.Gemini || _ws.Settings.Gemini.LocalModelSupportsVision;
+
+        if (providerAllowsVision && includeActiveImage && _ws.Settings.Gemini.AllowImageVision && snap.HasActiveImage)
         {
             if (!_visionSentForImage || !string.Equals(_lastVisionImageName, snap.ActiveImageName, StringComparison.OrdinalIgnoreCase))
             {
@@ -256,7 +298,7 @@ public sealed class LaserAiAgent
             }
         }
 
-        if (includeCameraBed && _ws.Settings.Gemini.AllowCameraVision)
+        if (providerAllowsVision && includeCameraBed && _ws.Settings.Gemini.AllowCameraVision)
         {
             var camJpeg = _ws.GetLatestCameraBedJpeg();
             if (camJpeg != null && camJpeg.Length > 0)
@@ -275,8 +317,9 @@ public sealed class LaserAiAgent
 
         var gSettings = _ws.Settings.Gemini;
         bool useDual = gSettings.EnableDualModelOrchestration;
-        string plannerModel = string.IsNullOrWhiteSpace(gSettings.PlannerModelId) ? gSettings.ModelId : gSettings.PlannerModelId;
-        string executorModel = string.IsNullOrWhiteSpace(gSettings.ExecutorModelId) ? gSettings.ModelId : gSettings.ExecutorModelId;
+        var activeModel = gSettings.GetActiveModelId();
+        string plannerModel = string.IsNullOrWhiteSpace(gSettings.PlannerModelId) ? activeModel : gSettings.PlannerModelId;
+        string executorModel = string.IsNullOrWhiteSpace(gSettings.ExecutorModelId) ? activeModel : gSettings.ExecutorModelId;
         string? planText = null;
 
         // PHASE 1 (Dual Mode): single tool-less planning call on the stronger Planner model
@@ -284,7 +327,7 @@ public sealed class LaserAiAgent
         {
             var plannerSettings = gSettings.CloneWithOverride(plannerModel, gSettings.PlannerThinkingLevel);
             var plannerSysPrompt = BuildPlannerSystemPrompt();
-            var plannerHistory = TrimHistory(_history);
+            var plannerHistory = TrimHistory(_history, GetEffectiveHistoryWindow());
             var planBuf = new StringBuilder();
             GeminiUsageMetadata? planUsage = null;
             string? planErr = null;
@@ -327,9 +370,21 @@ public sealed class LaserAiAgent
             }
         }
 
-        var activeExecSettings = useDual
-            ? gSettings.CloneWithOverride(executorModel, gSettings.ExecutorThinkingLevel)
-            : gSettings.CloneWithOverride(gSettings.ModelId, gSettings.ThinkingLevel);
+        bool useHybridLocal = ShouldUseLocalHybridRoute(gSettings, text, media);
+        var activeExecSettings = useHybridLocal
+            ? gSettings.CloneWithOverride(gSettings.LocalModelId, AiThinkingLevel.Off)
+            : (useDual
+                ? gSettings.CloneWithOverride(executorModel, gSettings.ExecutorThinkingLevel)
+                : gSettings.CloneWithOverride(activeModel, gSettings.ThinkingLevel));
+        if (useHybridLocal)
+        {
+            activeExecSettings.Provider = gSettings.HybridLocalProvider;
+            _lastRouteUsed = "Local";
+        }
+        else
+        {
+            _lastRouteUsed = gSettings.Provider == AiProviderKind.Gemini ? "Cloud" : "Local";
+        }
 
         // PHASE 2 (or Single Mode): tool-calling execution loop
         for (int iter = 0; iter < MaxIterationsPerTurn; iter++)
@@ -337,7 +392,7 @@ public sealed class LaserAiAgent
             ct.ThrowIfCancellationRequested();
 
             var sysPrompt = BuildSystemPrompt(planText);
-            var payloadHistory = TrimHistory(_history);
+            var payloadHistory = TrimHistory(_history, GetEffectiveHistoryWindow());
 
             var turnText = new StringBuilder();
             var turnCalls = new List<GeminiToolCall>();
@@ -383,6 +438,18 @@ public sealed class LaserAiAgent
             {
                 sw.Stop();
                 if (enumerator != null) await enumerator.DisposeAsync();
+            }
+
+            if (streamErr != null && useHybridLocal && iter == 0 && turnText.Length == 0)
+            {
+                // Transparent fallback to Cloud Gemini if local model is offline/unreachable
+                useHybridLocal = false;
+                _lastRouteUsed = "Cloud (Fallback)";
+                activeExecSettings = gSettings.CloneWithOverride(gSettings.ModelId, gSettings.ThinkingLevel);
+                activeExecSettings.Provider = AiProviderKind.Gemini;
+                yield return new(AgentEventType.ToolCompleted, Text: "Modelo local indisponível — usando Gemini na nuvem automaticamente", ToolName: "hybrid_router");
+                iter--;
+                continue;
             }
 
             if (streamErr != null)
@@ -468,6 +535,12 @@ public sealed class LaserAiAgent
         var t = _ws.Machine.Telemetry;
 
         var sb = new StringBuilder();
+        var programGuide = ProgramGuideBuilder.BuildGuide(_ws.Settings.Gemini, mp, _tools);
+        if (!string.IsNullOrWhiteSpace(programGuide))
+        {
+            sb.AppendLine(programGuide);
+            sb.AppendLine();
+        }
         sb.AppendLine("Você é o Copiloto IA-First do LaserIA (sucessor moderno do LaserGRBL), especialista em gravação e corte a laser.");
         sb.AppendLine("Responda sempre em português do Brasil, de forma clara, prática e segura.");
         sb.AppendLine();
@@ -498,8 +571,12 @@ public sealed class LaserAiAgent
         {
             var rc = snap.LastRasterConfig;
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "- Config Raster Atual: Modo={0} | Laser={1} | Vel={2}mm/min | Pot={3}% | Passadas={4} | CrossHatch={5} | ZStep={6:0.##}mm | AirAssist={7} | Qualidade={8:0.#} L/mm | Invert={9}",
-                rc.Tool, rc.LaserMode, rc.SpeedMmMin, rc.MaxPowerPct, rc.Passes, rc.CrossHatch, rc.ZStepMm, rc.AirAssist, rc.QualityLinesPerMm, rc.PhotoOptions.Invert));
+                "- Config Raster Atual: Modo={0} | Laser={1} | Vel={2}mm/min | Pot={3}% | Passadas={4} | CrossHatch={5} | Relevo={6} | Limpeza={7} | ZStep={8:0.##}mm | AirAssist={9} | Qualidade={10:0.#} L/mm | Invert={11}",
+                rc.Tool, rc.LaserMode, rc.SpeedMmMin, rc.MaxPowerPct, rc.Passes, rc.CrossHatch, rc.ReliefMode, rc.CleanupPass, rc.ZStepMm, rc.AirAssist, rc.QualityLinesPerMm, rc.PhotoOptions.Invert));
+        }
+        if (snap.ActiveJig != null)
+        {
+            sb.AppendLine($"- Gabarito Ativo: {snap.ActiveJig.Name} ({snap.ActiveJig.GridCols}x{snap.ActiveJig.GridRows} = {snap.ActiveJig.GridCols * snap.ActiveJig.GridRows} slots, folga {snap.ActiveJig.ClearanceMm:0.##}mm)");
         }
         sb.AppendLine($"- Câmera Wi-Fi: {(snap.CameraHasFrame ? (snap.CameraIsCalibrated ? "Frame disponível (Calibrada em mm)" : "Frame disponível (Não calibrada)") : "Sem frame ainda")}");
 
@@ -558,9 +635,8 @@ public sealed class LaserAiAgent
         return $"{userText}\n[CONVERSÃO EXATA DE MEDIDAS: {string.Join("; ", hints)} — passe sempre os valores exatos em mm (ou *_cm) nas ferramentas.]";
     }
 
-    private static List<GeminiChatMessage> TrimHistory(List<GeminiChatMessage> src)
+    private static List<GeminiChatMessage> TrimHistory(List<GeminiChatMessage> src, int max = MaxHistoryWindow)
     {
-        const int max = MaxHistoryWindow;
         int start = 0;
         if (src.Count > max)
         {

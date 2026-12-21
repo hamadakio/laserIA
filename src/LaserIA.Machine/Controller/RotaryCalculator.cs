@@ -17,6 +17,13 @@ public sealed record RotarySetupResult(
 
 public static class RotaryCalculator
 {
+    public static double ComputeFullWrapWidthMm(double diameterMm, double overlapMm = 0.15)
+    {
+        diameterMm = Math.Clamp(diameterMm, 5.0, 500.0);
+        overlapMm = double.IsFinite(overlapMm) ? Math.Clamp(overlapMm, 0.0, 2.0) : 0.15;
+        return Math.Round(Math.PI * diameterMm + overlapMm, 3);
+    }
+
     public static RotarySetupResult Calculate(
         RotaryMechanism mechanism,
         double objectDiameterMm,

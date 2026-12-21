@@ -7,7 +7,8 @@ namespace LaserIA.Cam.Vector;
 public enum FramingMode
 {
     BoundingBox = 0,
-    RubberBand = 1
+    RubberBand = 1,
+    RotaryCenterline = 2
 }
 
 public static class FramingGenerator
@@ -31,6 +32,37 @@ public static class FramingGenerator
         var bounds = doc.TotalBounds.IsValid && !doc.DrawingBounds.IsValid ? doc.TotalBounds : doc.DrawingBounds;
         if (!bounds.IsValid)
             throw new InvalidOperationException("Não há trabalho válido carregado para enquadramento.");
+
+        int safeS = ClampSafeGuidePowerS(guidePowerS, maxPwm);
+        int speed = Math.Clamp(speedMmMin, 100, 15000);
+        int loopCount = Math.Clamp(loops, 1, 10);
+
+        if (mode == FramingMode.RotaryCenterline)
+        {
+            var sbRot = new StringBuilder();
+            sbRot.AppendLine($"; === LaserIA Framing (RotaryCenterline, {loopCount}x) ===");
+            sbRot.AppendLine("G90");
+            sbRot.AppendLine("G21");
+            sbRot.AppendLine("M5 S0");
+            sbRot.AppendLine($"F{speed}");
+            double cy = bounds.CenterY;
+            double tickHalf = Math.Min(4.0, Math.Max(1.0, bounds.Height * 0.05));
+            sbRot.AppendLine(string.Format(CultureInfo.InvariantCulture, "G0 X{0:0.###} Y{1:0.###}", bounds.MinX, cy));
+            if (safeS > 0) sbRot.AppendLine($"M3 S{safeS}");
+            for (int l = 0; l < loopCount; l++)
+            {
+                sbRot.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.###} Y{1:0.###}", bounds.MaxX, cy));
+                sbRot.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.###} Y{1:0.###}", bounds.MaxX, cy + tickHalf));
+                sbRot.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.###} Y{1:0.###}", bounds.MaxX, cy - tickHalf));
+                sbRot.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.###} Y{1:0.###}", bounds.MaxX, cy));
+                sbRot.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.###} Y{1:0.###}", bounds.MinX, cy));
+                sbRot.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.###} Y{1:0.###}", bounds.MinX, cy + tickHalf));
+                sbRot.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.###} Y{1:0.###}", bounds.MinX, cy - tickHalf));
+                sbRot.AppendLine(string.Format(CultureInfo.InvariantCulture, "G1 X{0:0.###} Y{1:0.###}", bounds.MinX, cy));
+            }
+            sbRot.AppendLine("M5 S0");
+            return sbRot.ToString();
+        }
 
         List<(double X, double Y)> poly;
         if (mode == FramingMode.RubberBand)
@@ -62,10 +94,6 @@ public static class FramingGenerator
         {
             poly = RotatePolygonToNearestVertex(poly, startFromX.Value, startFromY.Value);
         }
-
-        int safeS = ClampSafeGuidePowerS(guidePowerS, maxPwm);
-        int speed = Math.Clamp(speedMmMin, 100, 15000);
-        int loopCount = Math.Clamp(loops, 1, 10);
 
         var sb = new StringBuilder();
         sb.AppendLine($"; === LaserIA Framing ({mode}, {loopCount}x) ===");
